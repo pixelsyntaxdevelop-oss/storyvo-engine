@@ -1,0 +1,435 @@
+import { rm, writeFile } from "node:fs/promises";
+import { config } from "./config.mjs";
+import { STYLE_LOOKS } from "./script.mjs";
+import { run } from "./ffmpeg.mjs";
+import { shapeFor } from "./ratio.mjs";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// POST with retries: busy (429) or a short hiccup (5xx) waits and tries again
+async function post(url, headers, body, name, tries = 4) {
+  for (let attempt = 1; ; attempt++) {
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+    if (res.ok) return res.json();
+    const text = (await res.text()).slice(0, 400);
+    if ((res.status === 429 || res.status >= 500) && attempt < tries) {
+      await sleep(res.status === 429 ? 12000 * attempt : 3000 * attempt);
+      continue;
+    }
+    const err = new Error(`${name} error ${res.status}: ${text}`);
+    err.status = res.status;
+    throw err;
+  }
+}
+
+async function download(url, file) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Download failed ${res.status}`);
+  await writeFile(file, Buffer.from(await res.arrayBuffer()));
+}
+
+// Runs tasks a few at a time (services limit how many requests run at once)
+export async function inBatches(items, size, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(size, items.length) }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        out[i] = await fn(items[i], i);
+      }
+    }),
+  );
+  return out;
+}
+
+// ======================= IMAGES =======================
+// Providers are tried in IMAGE_PROVIDER_ORDER (default "cloudflare,deepinfra");
+// fal is appended as a last fallback only when FAL_KEY is set. A provider that
+// is missing its key, out of daily allowance, busy (429) or failing (5xx)
+// hands over to the next one.
+export function providerOrder() {
+  const known = ["cloudflare", "deepinfra", "fal"];
+  const order = String(config.imageProviderOrder).split(",").map((x) => x.trim().toLowerCase())
+    .filter((x, i, a) => known.includes(x) && a.indexOf(x) === i);
+  const list = order.length ? order : ["cloudflare", "deepinfra"];
+  if (config.falKey && !list.includes("fal")) list.push("fal");
+  return list;
+}
+const providerReady = (name) =>
+  name === "cloudflare" ? Boolean(config.cfAccountId && config.cfApiToken)
+  : name === "deepinfra" ? Boolean(config.deepinfraKey)
+  : Boolean(config.falKey);
+const fallbackable = (e) =>
+  e?.status === 429 || e?.status >= 500 || /limit|neurons|daily|not set up|missing/i.test(String(e?.message));
+
+// Try each provider in order; exported so the fallback order can be tested
+// with fake providers (see test-image-fallback.mjs).
+export async function tryProviders(order, make, ready = providerReady) {
+  const errors = [];
+  for (const name of order) {
+    if (!ready(name)) { errors.push(`${name}: no key set`); continue; }
+    try {
+      const cost = await make(name);
+      return { cost, provider: name };
+    } catch (e) {
+      if (!fallbackable(e)) throw e;
+      errors.push(`${name}: ${String(e.message).slice(0, 160)}`);
+      console.warn(`Image provider ${name} unavailable, trying next (${String(e.message).slice(0, 100)})`);
+    }
+  }
+  throw new Error(`All image providers failed. ${errors.join(" | ")}`.slice(0, 500));
+}
+
+// Returns { cost, provider } for the image (cost in dollars at paid prices).
+export async function makeImage({ prompt, character, style, seed, file, index, shape }) {
+  const sh = shape ?? shapeFor();
+  if (config.mock) return { cost: await mockImage(file, index, sh), provider: "mock" };
+  const look = STYLE_LOOKS[style] ?? STYLE_LOOKS.cinematic;
+  const full = [prompt, character && `Main character: ${character}.`, look,
+    `${sh.composition} with the subject in the centre, no text, no letters, no watermark`].filter(Boolean).join(". ");
+  const make = (pr) => tryProviders(providerOrder(), (name) =>
+    name === "deepinfra" ? deepinfraImage(pr, seed, file, sh)
+    : name === "fal" ? falImage(pr, seed, file, sh)
+    : cloudflareImage(pr, seed, file, sh));
+  try {
+    return await make(full);
+  } catch (e) {
+    // A scene blocked by the safety filter is replaced by a calm, atmospheric shot in the same style,
+    // so one scary or dramatic line never stops the whole video.
+    if (!/NSFW|safety|8007/i.test(String(e.message))) throw e;
+    return make(`atmospheric establishing shot that sets the mood, empty scene, no people. ${look}. ${sh.composition}, no text`);
+  }
+}
+
+// DeepInfra FLUX.1 schnell, native inference route (exact width/height/seed).
+// Response parsing is defensive: the native route returns images[0] as a data
+// URI; the OpenAI-compatible route returns data[0].b64_json. Both are handled.
+export function parseDeepInfraImage(data) {
+  const img = data?.images?.[0] ?? data?.data?.[0]?.b64_json ?? data?.image;
+  if (typeof img !== "string" || !img) return null;
+  const b64 = img.startsWith("data:") ? img.split(",")[1] : img;
+  return b64 ? Buffer.from(b64, "base64") : null;
+}
+async function deepinfraImage(prompt, seed, file, shape) {
+  if (!config.deepinfraKey) throw new Error("DeepInfra is not set up (DEEPINFRA_API_KEY missing)");
+  const steps = 4;
+  const data = await post(
+    `https://api.deepinfra.com/v1/inference/${config.deepinfraImageModel}`,
+    { Authorization: `Bearer ${config.deepinfraKey}` },
+    { prompt: prompt.slice(0, 2000), width: shape.imageWidth, height: shape.imageHeight,
+      num_inference_steps: steps, num_images: 1, seed },
+    "DeepInfra image", 1);
+  const buf = parseDeepInfraImage(data);
+  if (!buf?.length) throw new Error("DeepInfra image service returned no image");
+  await writeFile(file, buf);
+  // Published price: $0.0005 x (width/1024) x (height/1024) x steps.
+  return config.deepinfraImagePrice > 0 ? config.deepinfraImagePrice
+    : 0.0005 * (shape.imageWidth / 1024) * (shape.imageHeight / 1024) * steps;
+}
+
+// Cloudflare Workers AI. Default: FLUX.2 [klein] 4B, drawn natively in the chosen
+// shape (768x1344 for 9:16, 1344x768 for 16:9, 1024x1024 for 1:1, 896x1120 for 4:5),
+// sharper and better at following the prompt than FLUX.1 schnell. ~160 neurons an image,
+// so the free 10,000 neurons/day cover about 60 images. FLUX.1 schnell stays as a backup.
+const SCHNELL = "@cf/black-forest-labs/flux-1-schnell";
+async function cloudflareImage(prompt, _seed, file, shape) {
+  const model = config.cfImageModel;
+  const url = (m) => `https://api.cloudflare.com/client/v4/accounts/${config.cfAccountId}/ai/run/${m}`;
+  const auth = { Authorization: `Bearer ${config.cfApiToken}` };
+  const limitHit = (e) => /4006|neurons|daily|limit/i.test(String(e.message));
+  let b64;
+  try {
+    if (model.includes("flux-2")) {
+      const form = new FormData();
+      form.append("prompt", prompt.slice(0, 2000));
+      form.append("width", String(shape.imageWidth));
+      form.append("height", String(shape.imageHeight));
+      try {
+        b64 = (await postForm(url(model), auth, form, "Cloudflare image", 1))?.result?.image;
+      } catch (e) {
+        if (limitHit(e) || /NSFW|8007/i.test(String(e.message))) throw e;
+        console.warn(`${model} failed (${String(e.message).slice(0, 120)}), using FLUX.1 schnell`);
+      }
+    }
+    if (!b64) {
+      const data = await post(url(SCHNELL), auth, { prompt: prompt.slice(0, 2000), steps: 4, width: shape.imageWidth, height: shape.imageHeight }, "Cloudflare image", 1);
+      b64 = data?.result?.image;
+    }
+  } catch (e) {
+    if (limitHit(e)) throw new Error("Today's free image limit is used up. Please try again tomorrow.");
+    throw e;
+  }
+  if (!b64) throw new Error("Image service returned no image");
+  await writeFile(file, Buffer.from(b64, "base64"));
+  // klein 4B: 6 output tiles x $0.000287 ; schnell: 57.6 neurons
+  return model.includes("flux-2") ? 6 * 0.000287 : (57.6 / 1000) * config.cfPricePer1kNeurons;
+}
+
+// Same retries as post(), for models that take a multipart form
+async function postForm(url, headers, form, name, tries = 4) {
+  for (let attempt = 1; ; attempt++) {
+    const res = await fetch(url, { method: "POST", headers, body: form });
+    if (res.ok) return res.json();
+    const text = (await res.text()).slice(0, 400);
+    if ((res.status === 429 || res.status >= 500) && attempt < tries) {
+      await sleep(res.status === 429 ? 12000 * attempt : 3000 * attempt);
+      continue;
+    }
+    const err = new Error(`${name} error ${res.status}: ${text}`);
+    err.status = res.status;
+    throw err;
+  }
+}
+
+async function falImage(prompt, seed, file, shape) {
+  const result = await post(`https://fal.run/${config.falImageModel}`, { Authorization: `Key ${config.falKey}` }, {
+    prompt, image_size: { width: shape.imageWidth, height: shape.imageHeight }, num_inference_steps: 4, num_images: 1, seed, enable_safety_checker: true,
+  }, "fal image", 1);
+  const url = result.images?.[0]?.url;
+  if (!url) throw new Error("Image model returned no image");
+  if (result.has_nsfw_concepts?.[0]) throw new Error("NSFW: image blocked by the safety filter");
+  await download(url, file);
+  return config.falImagePrice;
+}
+
+// ======================= VOICE =======================
+// Voice names users pick on the website, and the matching voice at each provider.
+const GEMINI_VOICES = {
+  George: "Charon", Brian: "Algenib", Aria: "Kore", Sarah: "Achernar", Roger: "Puck", Laura: "Laomedeia",
+  // more narrators: same names as the voices themselves
+  Orus: "Orus", Fenrir: "Fenrir", Zephyr: "Zephyr", Leda: "Leda", Aoede: "Aoede", Enceladus: "Enceladus",
+  Gacrux: "Gacrux", Sulafat: "Sulafat", Sadaltager: "Sadaltager", Achird: "Achird", Vindemiatrix: "Vindemiatrix", Alnilam: "Alnilam",
+};
+export const VOICES = Object.keys(GEMINI_VOICES);
+
+// Voice ids: old plain names ("George") and "gemini:Charon" use Gemini;
+// "azure:en-US-AndrewMultilingualNeural" uses Azure AI Speech. Anything
+// unknown falls back to the default Gemini voice, so old videos still work.
+export function parseVoiceId(voice) {
+  const v = String(voice ?? "").trim();
+  if (v.startsWith("azure:") && /^[A-Za-z]{2,3}-[A-Za-z]{2,4}-[A-Za-z0-9]+$/.test(v.slice(6))) {
+    return { provider: "azure", id: v.slice(6) };
+  }
+  if (v.startsWith("gemini:") && /^[A-Za-z]+$/.test(v.slice(7))) {
+    return { provider: "gemini", id: v.slice(7), legacy: null };
+  }
+  if (VOICES.includes(v)) return { provider: "gemini", id: GEMINI_VOICES[v], legacy: v };
+  return { provider: "gemini", id: GEMINI_VOICES[config.ttsVoice] ?? "Charon", legacy: config.ttsVoice };
+}
+
+// Returns the cost of the voiceover in dollars (at paid prices).
+// Fallback chain: chosen provider -> Gemini -> Aura-2 (English/Spanish) -> clear error.
+export async function makeVoice({ text, file, voice, language = "en", options = {} }) {
+  if (config.mock) return mockVoice(text, file);
+  const chosen = parseVoiceId(voice);
+  const legacy = chosen.legacy ?? "George"; // for Aura speaker matching
+  if (config.ttsProvider === "fal" && chosen.provider !== "azure") return falVoice(text, file, legacy);
+  if (config.ttsProvider === "aura" && chosen.provider !== "azure") {
+    return auraVoice(text, file, legacy, String(language).slice(0, 2) === "es" ? "es" : "en");
+  }
+  const errors = [];
+  if (chosen.provider === "azure") {
+    try {
+      return await azureVoice(text, file, chosen.id, options);
+    } catch (e) {
+      errors.push(`Azure: ${e.message}`);
+      console.warn(`Azure voice unavailable, falling back to Gemini (${String(e.message).slice(0, 120)})`);
+    }
+  }
+  try {
+    return await geminiVoice(text, file, chosen.provider === "gemini" ? chosen.id : GEMINI_VOICES[legacy], true);
+  } catch (e) {
+    errors.push(`Gemini: ${e.message}`);
+    const lang = String(language).slice(0, 2);
+    const canBackup = (lang === "en" || lang === "es") && config.cfAccountId && config.cfApiToken;
+    if (canBackup) {
+      console.warn(`Gemini voice unavailable (${e.status ?? "?"}), using Aura-2 backup voice`);
+      try {
+        return await auraVoice(text, file, legacy, lang);
+      } catch (e2) {
+        errors.push(`Aura-2: ${e2.message}`);
+      }
+    }
+    throw new Error(`Voice service unavailable. ${errors.join(" | ")}`.slice(0, 500));
+  }
+}
+
+// Split long narration into provider-sized parts on sentence boundaries.
+export function splitText(text, maxChars) {
+  const parts = [];
+  let cur = "";
+  for (const sentence of String(text).split(/(?<=[.!?।۔])\s+|\n+/).filter(Boolean)) {
+    if (sentence.length > maxChars) {
+      if (cur) { parts.push(cur); cur = ""; }
+      for (let i = 0; i < sentence.length; i += maxChars) parts.push(sentence.slice(i, i + maxChars));
+    } else if (cur && (cur + " " + sentence).length > maxChars) {
+      parts.push(cur); cur = sentence;
+    } else {
+      cur = cur ? `${cur} ${sentence}` : sentence;
+    }
+  }
+  if (cur) parts.push(cur);
+  return parts.length ? parts : [String(text)];
+}
+
+// Join mp3 parts into one file with ffmpeg (used by Azure and Aura-2).
+async function joinAudio(files, file) {
+  if (files.length === 1) {
+    await run("ffmpeg", ["-y", "-i", files[0], "-c:a", "libmp3lame", "-b:a", "160k", file]);
+    return;
+  }
+  const list = `${file}.txt`;
+  await writeFile(list, files.map((f) => `file '${f}'`).join("\n"));
+  await run("ffmpeg", ["-y", "-f", "concat", "-safe", "0", "-i", list, "-c:a", "libmp3lame", "-b:a", "160k", file]);
+  await rm(list, { force: true });
+}
+
+const xmlEsc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+// SSML styles some Azure voices support; unsupported style = Azure ignores or errors,
+// so only send one when the catalog/options explicitly ask for it.
+const AZURE_STYLES = new Set(["narration-professional", "cheerful", "sad", "whispering", "excited",
+  "friendly", "hopeful", "calm", "serious", "gentle", "newscast", "documentary-narration"]);
+const prosodyValue = (v) => (/^[+-]?\d{1,2}%$/.test(String(v ?? "")) ? String(v) : null);
+
+// Azure AI Speech, REST + SSML, mp3 out. Keys come only from the environment.
+async function azureVoice(text, file, voiceId, options = {}) {
+  if (!config.azureSpeechKey || !config.azureSpeechRegion) {
+    throw new Error("Azure voice is not set up (AZURE_SPEECH_KEY / AZURE_SPEECH_REGION missing)");
+  }
+  const locale = voiceId.split("-").slice(0, 2).join("-");
+  const style = AZURE_STYLES.has(options.voiceStyle) ? options.voiceStyle : null;
+  const rate = prosodyValue(options.voiceRate);
+  const pitch = prosodyValue(options.voicePitch);
+  const url = `https://${config.azureSpeechRegion}.tts.speech.microsoft.com/cognitiveservices/v1`;
+  const parts = splitText(text, 1200);
+  const files = [];
+  try {
+    for (let i = 0; i < parts.length; i++) {
+      let inner = xmlEsc(parts[i]);
+      if (rate || pitch) inner = `<prosody${rate ? ` rate="${rate}"` : ""}${pitch ? ` pitch="${pitch}"` : ""}>${inner}</prosody>`;
+      if (style) inner = `<mstts:express-as style="${style}">${inner}</mstts:express-as>`;
+      const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="${locale}"><voice name="${voiceId}">${inner}</voice></speak>`;
+      let audio;
+      for (let attempt = 1; ; attempt++) {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Ocp-Apim-Subscription-Key": config.azureSpeechKey,
+            "Content-Type": "application/ssml+xml",
+            "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3",
+            "User-Agent": "Storyvo",
+          },
+          body: ssml,
+        });
+        if (res.ok) { audio = Buffer.from(await res.arrayBuffer()); break; }
+        const msg = (await res.text()).slice(0, 300);
+        if ((res.status === 429 || res.status >= 500) && attempt < 3) { await sleep(4000 * attempt); continue; }
+        const err = new Error(`Azure voice error ${res.status}: ${msg}`);
+        err.status = res.status;
+        throw err;
+      }
+      if (!audio?.length) throw new Error("Azure voice returned no audio");
+      const f = `${file}.azure${i}.mp3`;
+      await writeFile(f, audio);
+      files.push(f);
+    }
+    await joinAudio(files, file);
+  } finally {
+    await Promise.all(files.map((f) => rm(f, { force: true })));
+  }
+  return (text.length / 1e6) * config.azurePricePer1M;
+}
+
+// Backup narrators, matched to each Gemini voice's gender and feel.
+const AURA_EN = {
+  George: "zeus", Brian: "orion", Aria: "athena", Sarah: "thalia", Roger: "apollo", Laura: "luna",
+  Orus: "arcas", Fenrir: "mars", Zephyr: "andromeda", Leda: "aurora", Aoede: "callista", Enceladus: "hyperion",
+  Gacrux: "hera", Sulafat: "iris", Sadaltager: "jupiter", Achird: "orpheus", Vindemiatrix: "minerva", Alnilam: "saturn",
+};
+const AURA_ES_MALE = new Set(["George", "Brian", "Roger", "Orus", "Fenrir", "Enceladus", "Sadaltager", "Achird", "Alnilam"]);
+
+async function auraVoice(text, file, voice, lang) {
+  const model = lang === "es" ? "@cf/deepgram/aura-2-es" : "@cf/deepgram/aura-2-en";
+  const speaker = lang === "es" ? (AURA_ES_MALE.has(voice) ? "javier" : "celeste") : (AURA_EN[voice] ?? "zeus");
+  const url = `https://api.cloudflare.com/client/v4/accounts/${config.cfAccountId}/ai/run/${model}`;
+  // Aura reads up to ~2,000 characters at a time, so long scripts are voiced in parts and joined.
+  const parts = splitText(text, 1800);
+  const files = [];
+  for (let i = 0; i < parts.length; i++) {
+    let audio;
+    for (let attempt = 1; ; attempt++) {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${config.cfApiToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ text: parts[i], speaker, encoding: "mp3" }),
+      });
+      if (res.ok) {
+        const type = res.headers.get("content-type") ?? "";
+        if (type.includes("json")) {
+          const j = await res.json();
+          const b64 = j?.result?.audio ?? j?.audio;
+          if (!b64) throw new Error("Backup voice returned no audio");
+          audio = Buffer.from(b64, "base64");
+        } else audio = Buffer.from(await res.arrayBuffer());
+        break;
+      }
+      const msg = (await res.text()).slice(0, 300);
+      if ((res.status === 429 || res.status >= 500) && attempt < 3) { await sleep(4000 * attempt); continue; }
+      throw new Error(`Backup voice error ${res.status}: ${msg}`);
+    }
+    const f = `${file}.part${i}.mp3`;
+    await writeFile(f, audio);
+    files.push(f);
+  }
+  await joinAudio(files, file);
+  await Promise.all(files.map((f) => rm(f, { force: true })));
+  return (text.length / 1000) * 0.03; // $0.03 per 1k characters
+}
+
+// Gemini TTS (free tier available). Returns raw 24 kHz PCM, which we turn into MP3.
+async function geminiVoice(text, file, voice, raw = false) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${config.geminiTtsModel}:generateContent`;
+  const data = await post(url, { "x-goog-api-key": config.geminiKey }, {
+    contents: [{ parts: [{ text: `Say in a warm, engaging storyteller voice, at a natural pace:\n\n${text}` }] }],
+    generationConfig: {
+      responseModalities: ["AUDIO"],
+      speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: raw ? voice : GEMINI_VOICES[voice] ?? "Charon" } } },
+    },
+  }, "Gemini voice");
+  const part = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
+  if (!part) throw new Error("Voice service returned no audio");
+  const rate = Number(/rate=(\d+)/.exec(part.inlineData.mimeType ?? "")?.[1] ?? 24000);
+  const pcm = `${file}.pcm`;
+  await writeFile(pcm, Buffer.from(part.inlineData.data, "base64"));
+  await run("ffmpeg", ["-y", "-f", "s16le", "-ar", String(rate), "-ac", "1", "-i", pcm, "-c:a", "libmp3lame", "-b:a", "160k", file]);
+  await rm(pcm, { force: true });
+  const u = data.usageMetadata ?? {};
+  return ((u.promptTokenCount ?? 0) * config.geminiTtsInPerM + (u.candidatesTokenCount ?? 0) * config.geminiTtsOutPerM) / 1e6;
+}
+
+async function falVoice(text, file, voice) {
+  const result = await post(`https://fal.run/${config.falTtsModel}`, { Authorization: `Key ${config.falKey}` }, { text, voice }, "fal voice");
+  const url = result.audio?.url ?? result.audio_url?.url ?? result.url;
+  if (!url) throw new Error("Voice model returned no audio");
+  await download(url, file);
+  return (text.length / 1000) * config.falTtsPricePer1k;
+}
+
+// ---------- Test stand-ins (MOCK_APIS=1): no API calls, no cost ----------
+const COLORS = ["0x1d3557", "0x6a040f", "0x2d6a4f", "0x3c096c", "0x7f5539", "0x023e8a"];
+
+async function mockImage(file, index, shape) {
+  const c = COLORS[index % COLORS.length];
+  await run("ffmpeg", ["-y", "-f", "lavfi", "-i", `gradients=s=${shape.imageWidth}x${shape.imageHeight}:c0=${c}:c1=0xf4a261:seed=${index + 1}:d=1`,
+    "-frames:v", "1", file]);
+  return 0;
+}
+
+async function mockVoice(text, file) {
+  const seconds = Math.max(2, Math.min(400, text.length / 15));
+  await run("ffmpeg", ["-y", "-f", "lavfi", "-i", `sine=frequency=${220 + (text.length % 5) * 40}:duration=${seconds.toFixed(2)}`,
+    "-af", "volume=0.2", "-c:a", "libmp3lame", "-b:a", "128k", file]);
+  return 0;
+}

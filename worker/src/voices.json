@@ -1,0 +1,2311 @@
+{
+ "version": 1,
+ "note": "Voice catalog shared by website and engine. Azure ids verified from Microsoft announcements/docs 2026-12-22; run Azure voices/list for the owner region to confirm Gender/StyleList before launch. Multilingual Azure voices list all 11 languages. Native Azure voices are fewer than 8 for it/tr/id/ur/hi - multilingual + Gemini voices fill those languages.",
+ "voices": [
+  {
+   "id": "George",
+   "name": "George",
+   "gender": "male",
+   "age": "mature",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "deep",
+    "warm",
+    "storyteller"
+   ],
+   "templates": [
+    "history-facts",
+    "mythology"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Brian",
+   "name": "Brian",
+   "gender": "male",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "deep",
+    "documentary"
+   ],
+   "templates": [
+    "true-crime",
+    "space-facts"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Aria",
+   "name": "Aria",
+   "gender": "female",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "warm",
+    "energetic"
+   ],
+   "templates": [
+    "motivational-stories"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Sarah",
+   "name": "Sarah",
+   "gender": "female",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "calm",
+    "warm"
+   ],
+   "templates": [
+    "bedtime-stories",
+    "islamic-stories"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Roger",
+   "name": "Roger",
+   "gender": "male",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "energetic",
+    "documentary"
+   ],
+   "templates": [
+    "success-mindset"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Laura",
+   "name": "Laura",
+   "gender": "female",
+   "age": "young",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "energetic",
+    "warm"
+   ],
+   "templates": [
+    "fun-facts"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Orus",
+   "name": "Orus",
+   "gender": "male",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "deep",
+    "serious"
+   ],
+   "templates": [
+    "scary-stories"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Fenrir",
+   "name": "Fenrir",
+   "gender": "male",
+   "age": "young",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "energetic"
+   ],
+   "templates": [
+    "fun-facts",
+    "what-if"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Zephyr",
+   "name": "Zephyr",
+   "gender": "female",
+   "age": "young",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "energetic",
+    "warm"
+   ],
+   "templates": [
+    "fun-facts"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Leda",
+   "name": "Leda",
+   "gender": "female",
+   "age": "young",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "calm",
+    "kid-friendly"
+   ],
+   "templates": [
+    "bedtime-stories"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Aoede",
+   "name": "Aoede",
+   "gender": "female",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "calm",
+    "warm"
+   ],
+   "templates": [
+    "bedtime-stories"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Enceladus",
+   "name": "Enceladus",
+   "gender": "male",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "calm",
+    "horror"
+   ],
+   "templates": [
+    "scary-stories"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Gacrux",
+   "name": "Gacrux",
+   "gender": "female",
+   "age": "mature",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "warm",
+    "storyteller"
+   ],
+   "templates": [
+    "history-facts"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Sulafat",
+   "name": "Sulafat",
+   "gender": "female",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "warm",
+    "calm"
+   ],
+   "templates": [
+    "islamic-stories",
+    "bible-stories"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Sadaltager",
+   "name": "Sadaltager",
+   "gender": "male",
+   "age": "mature",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "documentary",
+    "deep"
+   ],
+   "templates": [
+    "history-facts",
+    "philosophy"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Achird",
+   "name": "Achird",
+   "gender": "male",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "warm",
+    "storyteller"
+   ],
+   "templates": [
+    "relationship-drama"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Vindemiatrix",
+   "name": "Vindemiatrix",
+   "gender": "female",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "calm",
+    "kid-friendly"
+   ],
+   "templates": [
+    "bedtime-stories"
+   ],
+   "styles": []
+  },
+  {
+   "id": "Alnilam",
+   "name": "Alnilam",
+   "gender": "male",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "deep",
+    "documentary"
+   ],
+   "templates": [
+    "space-facts",
+    "animal-facts"
+   ],
+   "styles": []
+  },
+  {
+   "id": "gemini:Callirrhoe",
+   "name": "Callirrhoe",
+   "gender": "female",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "calm",
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "gemini:Autonoe",
+   "name": "Autonoe",
+   "gender": "female",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "energetic",
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "gemini:Iapetus",
+   "name": "Iapetus",
+   "gender": "male",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "documentary",
+    "calm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "gemini:Umbriel",
+   "name": "Umbriel",
+   "gender": "male",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "calm",
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "gemini:Algieba",
+   "name": "Algieba",
+   "gender": "male",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "warm",
+    "storyteller"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "gemini:Despina",
+   "name": "Despina",
+   "gender": "female",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "calm",
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "gemini:Erinome",
+   "name": "Erinome",
+   "gender": "female",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "documentary",
+    "calm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "gemini:Rasalgethi",
+   "name": "Rasalgethi",
+   "gender": "male",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "documentary",
+    "deep"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "gemini:Schedar",
+   "name": "Schedar",
+   "gender": "male",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "calm",
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "gemini:Pulcherrima",
+   "name": "Pulcherrima",
+   "gender": "female",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "energetic"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "gemini:Sadachbia",
+   "name": "Sadachbia",
+   "gender": "male",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "energetic",
+    "young"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "gemini:Zubenelgenubi",
+   "name": "Zubenelgenubi",
+   "gender": "male",
+   "age": "adult",
+   "accent": "Gemini",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "warm",
+    "calm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-US-AvaMultilingualNeural",
+   "name": "Ava",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-US",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "warm",
+    "energetic"
+   ],
+   "templates": [
+    "fun-facts",
+    "motivational-stories"
+   ],
+   "styles": []
+  },
+  {
+   "id": "azure:en-US-AndrewMultilingualNeural",
+   "name": "Andrew",
+   "gender": "male",
+   "age": "adult",
+   "accent": "en-US",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "warm",
+    "storyteller"
+   ],
+   "templates": [
+    "motivational-stories",
+    "history-facts"
+   ],
+   "styles": []
+  },
+  {
+   "id": "azure:en-US-EmmaMultilingualNeural",
+   "name": "Emma",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-US",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "warm",
+    "kid-friendly"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-US-BrianMultilingualNeural",
+   "name": "Brian (Azure)",
+   "gender": "male",
+   "age": "young",
+   "accent": "en-US",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "energetic",
+    "young"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-US-JennyNeural",
+   "name": "Jenny",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-US",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "warm",
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-US-GuyNeural",
+   "name": "Guy",
+   "gender": "male",
+   "age": "adult",
+   "accent": "en-US",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-US-AriaNeural",
+   "name": "Aria (Azure)",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-US",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-US-DavisNeural",
+   "name": "Davis",
+   "gender": "male",
+   "age": "adult",
+   "accent": "en-US",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-US-JaneNeural",
+   "name": "Jane",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-US",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-US-JasonNeural",
+   "name": "Jason",
+   "gender": "male",
+   "age": "adult",
+   "accent": "en-US",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "calm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-US-AshleyNeural",
+   "name": "Ashley",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-US",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-US-AmberNeural",
+   "name": "Amber",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-US",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-US-AnaNeural",
+   "name": "Ana",
+   "gender": "female",
+   "age": "young",
+   "accent": "en-US",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "kid-friendly",
+    "young"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-GB-SoniaNeural",
+   "name": "Sonia",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-GB",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "documentary",
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-GB-RyanNeural",
+   "name": "Ryan",
+   "gender": "male",
+   "age": "adult",
+   "accent": "en-GB",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "warm",
+    "storyteller"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-GB-LibbyNeural",
+   "name": "Libby",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-GB",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-GB-ThomasNeural",
+   "name": "Thomas",
+   "gender": "male",
+   "age": "adult",
+   "accent": "en-GB",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-AU-NatashaNeural",
+   "name": "Natasha",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-AU",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-AU-WilliamNeural",
+   "name": "William",
+   "gender": "male",
+   "age": "adult",
+   "accent": "en-AU",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "calm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-CA-ClaraNeural",
+   "name": "Clara",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-CA",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-IN-NeerjaNeural",
+   "name": "Neerja",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-IN",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "warm",
+    "documentary"
+   ],
+   "templates": [],
+   "styles": [
+    "empathetic",
+    "newscast",
+    "cheerful"
+   ]
+  },
+  {
+   "id": "azure:en-IN-PrabhatNeural",
+   "name": "Prabhat",
+   "gender": "male",
+   "age": "adult",
+   "accent": "en-IN",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-IN-AashiNeural",
+   "name": "Aashi",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-IN",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-IN-AnanyaNeural",
+   "name": "Ananya",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-IN",
+   "languages": [
+    "en",
+    "hi"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-IN-KavyaNeural",
+   "name": "Kavya",
+   "gender": "female",
+   "age": "adult",
+   "accent": "en-IN",
+   "languages": [
+    "en",
+    "hi"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-IN-AaravNeural",
+   "name": "Aarav",
+   "gender": "male",
+   "age": "adult",
+   "accent": "en-IN",
+   "languages": [
+    "en",
+    "hi"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-IN-KunalNeural",
+   "name": "Kunal",
+   "gender": "male",
+   "age": "adult",
+   "accent": "en-IN",
+   "languages": [
+    "en",
+    "hi"
+   ],
+   "tags": [
+    "calm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-IN-RehaanNeural",
+   "name": "Rehaan",
+   "gender": "male",
+   "age": "adult",
+   "accent": "en-IN",
+   "languages": [
+    "en",
+    "hi"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:es-ES-ElviraNeural",
+   "name": "Elvira",
+   "gender": "female",
+   "age": "adult",
+   "accent": "es-ES",
+   "languages": [
+    "es"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:es-ES-AlvaroNeural",
+   "name": "Álvaro",
+   "gender": "male",
+   "age": "adult",
+   "accent": "es-ES",
+   "languages": [
+    "es"
+   ],
+   "tags": [
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:es-MX-DaliaNeural",
+   "name": "Dalia",
+   "gender": "female",
+   "age": "adult",
+   "accent": "es-MX",
+   "languages": [
+    "es"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:es-MX-JorgeNeural",
+   "name": "Jorge",
+   "gender": "male",
+   "age": "adult",
+   "accent": "es-MX",
+   "languages": [
+    "es"
+   ],
+   "tags": [
+    "warm",
+    "energetic"
+   ],
+   "templates": [],
+   "styles": [
+    "chat",
+    "cheerful"
+   ]
+  },
+  {
+   "id": "azure:es-AR-ElenaNeural",
+   "name": "Elena",
+   "gender": "female",
+   "age": "adult",
+   "accent": "es-AR",
+   "languages": [
+    "es"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:es-BO-MarceloNeural",
+   "name": "Marcelo",
+   "gender": "male",
+   "age": "adult",
+   "accent": "es-BO",
+   "languages": [
+    "es"
+   ],
+   "tags": [
+    "calm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:es-CL-CatalinaNeural",
+   "name": "Catalina",
+   "gender": "female",
+   "age": "adult",
+   "accent": "es-CL",
+   "languages": [
+    "es"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:fr-FR-DeniseNeural",
+   "name": "Denise",
+   "gender": "female",
+   "age": "adult",
+   "accent": "fr-FR",
+   "languages": [
+    "fr"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": [
+    "cheerful",
+    "sad"
+   ]
+  },
+  {
+   "id": "azure:fr-FR-HenriNeural",
+   "name": "Henri",
+   "gender": "male",
+   "age": "adult",
+   "accent": "fr-FR",
+   "languages": [
+    "fr"
+   ],
+   "tags": [
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:fr-FR-RemyMultilingualNeural",
+   "name": "Remy",
+   "gender": "male",
+   "age": "adult",
+   "accent": "fr-FR",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:fr-FR-VivienMultilingualNeural",
+   "name": "Vivien",
+   "gender": "female",
+   "age": "adult",
+   "accent": "fr-FR",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:fr-CA-SylvieNeural",
+   "name": "Sylvie",
+   "gender": "female",
+   "age": "adult",
+   "accent": "fr-CA",
+   "languages": [
+    "fr"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:fr-CH-ArianeNeural",
+   "name": "Ariane",
+   "gender": "female",
+   "age": "adult",
+   "accent": "fr-CH",
+   "languages": [
+    "fr"
+   ],
+   "tags": [
+    "calm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:fr-BE-CharlineNeural",
+   "name": "Charline",
+   "gender": "female",
+   "age": "adult",
+   "accent": "fr-BE",
+   "languages": [
+    "fr"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:de-DE-KatjaNeural",
+   "name": "Katja",
+   "gender": "female",
+   "age": "adult",
+   "accent": "de-DE",
+   "languages": [
+    "de"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:de-DE-ConradNeural",
+   "name": "Conrad",
+   "gender": "male",
+   "age": "adult",
+   "accent": "de-DE",
+   "languages": [
+    "de"
+   ],
+   "tags": [
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:de-DE-FlorianMultilingualNeural",
+   "name": "Florian",
+   "gender": "male",
+   "age": "adult",
+   "accent": "de-DE",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:de-DE-SeraphinaMultilingualNeural",
+   "name": "Seraphina",
+   "gender": "female",
+   "age": "adult",
+   "accent": "de-DE",
+   "languages": [
+    "en",
+    "es",
+    "fr",
+    "de",
+    "pt",
+    "it",
+    "ar",
+    "tr",
+    "id",
+    "ur",
+    "hi"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:de-AT-IngridNeural",
+   "name": "Ingrid",
+   "gender": "female",
+   "age": "adult",
+   "accent": "de-AT",
+   "languages": [
+    "de"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:de-AT-JonasNeural",
+   "name": "Jonas",
+   "gender": "male",
+   "age": "adult",
+   "accent": "de-AT",
+   "languages": [
+    "de"
+   ],
+   "tags": [
+    "calm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:de-CH-LeniNeural",
+   "name": "Leni",
+   "gender": "female",
+   "age": "adult",
+   "accent": "de-CH",
+   "languages": [
+    "de"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:de-CH-JanNeural",
+   "name": "Jan",
+   "gender": "male",
+   "age": "adult",
+   "accent": "de-CH",
+   "languages": [
+    "de"
+   ],
+   "tags": [
+    "calm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:pt-BR-FranciscaNeural",
+   "name": "Francisca",
+   "gender": "female",
+   "age": "adult",
+   "accent": "pt-BR",
+   "languages": [
+    "pt"
+   ],
+   "tags": [
+    "warm",
+    "energetic"
+   ],
+   "templates": [],
+   "styles": [
+    "cheerful"
+   ]
+  },
+  {
+   "id": "azure:pt-BR-AntonioNeural",
+   "name": "Antônio",
+   "gender": "male",
+   "age": "adult",
+   "accent": "pt-BR",
+   "languages": [
+    "pt"
+   ],
+   "tags": [
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:pt-BR-DonatoNeural",
+   "name": "Donato",
+   "gender": "male",
+   "age": "adult",
+   "accent": "pt-BR",
+   "languages": [
+    "pt"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:pt-BR-FabioNeural",
+   "name": "Fábio",
+   "gender": "male",
+   "age": "adult",
+   "accent": "pt-BR",
+   "languages": [
+    "pt"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:pt-BR-JulioNeural",
+   "name": "Júlio",
+   "gender": "male",
+   "age": "adult",
+   "accent": "pt-BR",
+   "languages": [
+    "pt"
+   ],
+   "tags": [
+    "calm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:pt-BR-NicolauNeural",
+   "name": "Nicolau",
+   "gender": "male",
+   "age": "adult",
+   "accent": "pt-BR",
+   "languages": [
+    "pt"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:pt-PT-RaquelNeural",
+   "name": "Raquel",
+   "gender": "female",
+   "age": "adult",
+   "accent": "pt-PT",
+   "languages": [
+    "pt"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:pt-PT-DuarteNeural",
+   "name": "Duarte",
+   "gender": "male",
+   "age": "adult",
+   "accent": "pt-PT",
+   "languages": [
+    "pt"
+   ],
+   "tags": [
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:it-IT-ElsaNeural",
+   "name": "Elsa",
+   "gender": "female",
+   "age": "adult",
+   "accent": "it-IT",
+   "languages": [
+    "it"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:it-IT-IsabellaNeural",
+   "name": "Isabella",
+   "gender": "female",
+   "age": "adult",
+   "accent": "it-IT",
+   "languages": [
+    "it"
+   ],
+   "tags": [
+    "warm",
+    "storyteller"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:it-IT-DiegoNeural",
+   "name": "Diego",
+   "gender": "male",
+   "age": "adult",
+   "accent": "it-IT",
+   "languages": [
+    "it"
+   ],
+   "tags": [
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:it-IT-RinaldoNeural",
+   "name": "Rinaldo",
+   "gender": "male",
+   "age": "adult",
+   "accent": "it-IT",
+   "languages": [
+    "it"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:ar-EG-SalmaNeural",
+   "name": "Salma",
+   "gender": "female",
+   "age": "adult",
+   "accent": "ar-EG",
+   "languages": [
+    "ar"
+   ],
+   "tags": [
+    "warm",
+    "storyteller"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:ar-EG-ShakirNeural",
+   "name": "Shakir",
+   "gender": "male",
+   "age": "adult",
+   "accent": "ar-EG",
+   "languages": [
+    "ar"
+   ],
+   "tags": [
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:ar-SA-ZariyahNeural",
+   "name": "Zariyah",
+   "gender": "female",
+   "age": "adult",
+   "accent": "ar-SA",
+   "languages": [
+    "ar"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:ar-SA-HamedNeural",
+   "name": "Hamed",
+   "gender": "male",
+   "age": "adult",
+   "accent": "ar-SA",
+   "languages": [
+    "ar"
+   ],
+   "tags": [
+    "documentary",
+    "deep"
+   ],
+   "templates": [
+    "islamic-stories"
+   ],
+   "styles": []
+  },
+  {
+   "id": "azure:ar-AE-FatimaNeural",
+   "name": "Fatima",
+   "gender": "female",
+   "age": "adult",
+   "accent": "ar-AE",
+   "languages": [
+    "ar"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:ar-AE-HamdanNeural",
+   "name": "Hamdan",
+   "gender": "male",
+   "age": "adult",
+   "accent": "ar-AE",
+   "languages": [
+    "ar"
+   ],
+   "tags": [
+    "calm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:ar-LB-LaylaNeural",
+   "name": "Layla",
+   "gender": "female",
+   "age": "adult",
+   "accent": "ar-LB",
+   "languages": [
+    "ar"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:ar-LB-RamiNeural",
+   "name": "Rami",
+   "gender": "male",
+   "age": "adult",
+   "accent": "ar-LB",
+   "languages": [
+    "ar"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:ar-OM-AyshaNeural",
+   "name": "Aysha",
+   "gender": "female",
+   "age": "adult",
+   "accent": "ar-OM",
+   "languages": [
+    "ar"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:ar-OM-AbdullahNeural",
+   "name": "Abdullah",
+   "gender": "male",
+   "age": "adult",
+   "accent": "ar-OM",
+   "languages": [
+    "ar"
+   ],
+   "tags": [
+    "calm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:ar-BH-LailaNeural",
+   "name": "Laila",
+   "gender": "female",
+   "age": "adult",
+   "accent": "ar-BH",
+   "languages": [
+    "ar"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:ar-BH-AliNeural",
+   "name": "Ali",
+   "gender": "male",
+   "age": "adult",
+   "accent": "ar-BH",
+   "languages": [
+    "ar"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:tr-TR-AhmetNeural",
+   "name": "Ahmet",
+   "gender": "male",
+   "age": "adult",
+   "accent": "tr-TR",
+   "languages": [
+    "tr"
+   ],
+   "tags": [
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:tr-TR-EmelNeural",
+   "name": "Emel",
+   "gender": "female",
+   "age": "adult",
+   "accent": "tr-TR",
+   "languages": [
+    "tr"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:id-ID-GadisNeural",
+   "name": "Gadis",
+   "gender": "female",
+   "age": "adult",
+   "accent": "id-ID",
+   "languages": [
+    "id"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:id-ID-ArdiNeural",
+   "name": "Ardi",
+   "gender": "male",
+   "age": "adult",
+   "accent": "id-ID",
+   "languages": [
+    "id"
+   ],
+   "tags": [
+    "documentary"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:ur-PK-UzmaNeural",
+   "name": "Uzma",
+   "gender": "female",
+   "age": "adult",
+   "accent": "ur-PK",
+   "languages": [
+    "ur"
+   ],
+   "tags": [
+    "warm",
+    "storyteller"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:ur-PK-AsadNeural",
+   "name": "Asad",
+   "gender": "male",
+   "age": "adult",
+   "accent": "ur-PK",
+   "languages": [
+    "ur"
+   ],
+   "tags": [
+    "deep",
+    "storyteller"
+   ],
+   "templates": [
+    "islamic-stories",
+    "history-facts"
+   ],
+   "styles": []
+  },
+  {
+   "id": "azure:ur-IN-GulNeural",
+   "name": "Gul",
+   "gender": "female",
+   "age": "adult",
+   "accent": "ur-IN",
+   "languages": [
+    "ur"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:ur-IN-SalmanNeural",
+   "name": "Salman",
+   "gender": "male",
+   "age": "adult",
+   "accent": "ur-IN",
+   "languages": [
+    "ur"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:hi-IN-SwaraNeural",
+   "name": "Swara",
+   "gender": "female",
+   "age": "adult",
+   "accent": "hi-IN",
+   "languages": [
+    "hi"
+   ],
+   "tags": [
+    "warm",
+    "storyteller"
+   ],
+   "templates": [
+    "bedtime-stories",
+    "mythology"
+   ],
+   "styles": [
+    "empathetic",
+    "newscast",
+    "cheerful"
+   ]
+  },
+  {
+   "id": "azure:hi-IN-AnanyaNeural",
+   "name": "Ananya (Hindi)",
+   "gender": "female",
+   "age": "adult",
+   "accent": "hi-IN",
+   "languages": [
+    "hi"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:hi-IN-KavyaNeural",
+   "name": "Kavya (Hindi)",
+   "gender": "female",
+   "age": "adult",
+   "accent": "hi-IN",
+   "languages": [
+    "hi"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:hi-IN-AaravNeural",
+   "name": "Aarav (Hindi)",
+   "gender": "male",
+   "age": "adult",
+   "accent": "hi-IN",
+   "languages": [
+    "hi"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:hi-IN-KunalNeural",
+   "name": "Kunal (Hindi)",
+   "gender": "male",
+   "age": "adult",
+   "accent": "hi-IN",
+   "languages": [
+    "hi"
+   ],
+   "tags": [
+    "calm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:hi-IN-RehaanNeural",
+   "name": "Rehaan (Hindi)",
+   "gender": "male",
+   "age": "adult",
+   "accent": "hi-IN",
+   "languages": [
+    "hi"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:hi-IN-MadhurNeural",
+   "name": "Madhur",
+   "gender": "male",
+   "age": "adult",
+   "accent": "hi-IN",
+   "languages": [
+    "hi"
+   ],
+   "tags": [
+    "warm"
+   ],
+   "templates": [],
+   "styles": []
+  },
+  {
+   "id": "azure:en-GB-MiaNeural",
+   "name": "Mia",
+   "gender": "female",
+   "age": "young",
+   "accent": "en-GB",
+   "languages": [
+    "en"
+   ],
+   "tags": [
+    "warm",
+    "young"
+   ],
+   "templates": [],
+   "styles": []
+  }
+ ]
+}

@@ -1,0 +1,70 @@
+# Storyvo video engine: runs when the website says "a new video is waiting" (workflow_dispatch),
+# makes every waiting video, uploads it, and stops. Public repository: unlimited free minutes.
+# Secrets are never printed; logs show only video ids and timings.
+name: Render videos
+
+on:
+  workflow_dispatch: {}
+  schedule:
+    - cron: "17 */6 * * *" # safety net every 6 hours, in case a trigger was missed
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - name: Install FFmpeg and caption fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-montserrat > /dev/null
+          for f in fonts-inter fonts-cairo fonts-vazirmatn fonts-baloo-2 fonts-mukta fonts-bebas-neue fonts-poppins; do
+            sudo apt-get install -y -qq "$f" > /dev/null 2>&1 || echo "optional font $f not available"
+          done
+          fc-cache -f
+      - run: npm ci --omit=dev
+      - name: Make every waiting video
+        # This repository is public, so its logs are public: the full log stays on the runner and only
+        # safe summary lines (video id, start/done/failed, timing, cost) are printed. Errors are saved
+        # in the database, where only the admin panel can read them.
+        run: |
+          set +e
+          node src/index.mjs --drain > /tmp/engine.log 2>&1
+          code=$?
+          grep -E '^\[[0-9a-f]{8}\] (start|done)|engine (started|stopped)|series: queued' /tmp/engine.log
+          echo "failed videos: $(grep -cE '^\[[0-9a-f]{8}\] failed' /tmp/engine.log)"
+          exit $code
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DEEPINFRA_API_KEY: ${{ secrets.DEEPINFRA_API_KEY }}
+          AZURE_SPEECH_KEY: ${{ secrets.AZURE_SPEECH_KEY }}
+          AZURE_SPEECH_REGION: ${{ secrets.AZURE_SPEECH_REGION }}
+          FAL_KEY: ${{ secrets.FAL_KEY }}
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.GOOGLE_CLOUD_PROJECT }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          GOOGLE_CLOUD_LOCATION: ${{ vars.GOOGLE_CLOUD_LOCATION || 'us-central1' }}
+          VEO_MODEL: ${{ vars.VEO_MODEL || 'veo-3.1-lite-generate-001' }}
+          VIDEO_PROVIDER_ORDER: ${{ vars.VIDEO_PROVIDER_ORDER || 'veo-lite' }}
+          IMAGE_PROVIDER_ORDER: ${{ vars.IMAGE_PROVIDER_ORDER || 'cloudflare,deepinfra' }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          EMAIL_FROM: ${{ vars.EMAIL_FROM || 'Storyvo <noreply@storyvo.online>' }}
+          MOCK_APIS: ${{ vars.MOCK_APIS || '0' }}

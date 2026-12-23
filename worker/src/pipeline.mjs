@@ -1,0 +1,220 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { config } from "./config.mjs";
+import { durationOf } from "./ffmpeg.mjs";
+import { inBatches, makeImage, makeVoice } from "./media.mjs";
+import { finalVideo, makeWhoosh, normalizeClip, pickMusic, sceneClip, transitionFor, writeCaptions } from "./render.mjs";
+import { shapeFor } from "./ratio.mjs";
+import { STYLE_LOOKS, styleMode, voiceNone, writeScript } from "./script.mjs";
+import { assertSafePrompt, makeClip } from "./video-clips.mjs";
+import { STYLE_RECIPES } from "./styles-data.mjs";
+import { generateTitles } from "./titles.mjs";
+import { writeSourcedScript } from "./search-facts.mjs";
+import { findMoments, cutClips } from "./podcast-clipping.mjs";
+import { run } from "./ffmpeg.mjs";
+
+async function download(url, file) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+  if (!res.ok) throw new Error(`download failed ${res.status}`);
+  await writeFile(file, Buffer.from(await res.arrayBuffer()));
+  return file;
+}
+
+const TAIL = 0.6; // seconds of quiet after the last word
+
+// prompt -> script -> pictures or AI video shots + voice -> captions + music -> one MP4
+// Returns the finished file and the API cost in dollars (at paid prices, even when a free tier was used).
+export async function makeVideo(job, log = console.log) {
+  const dir = await mkdtemp(path.join(tmpdir(), "storyvo-"));
+  const p = (name) => path.join(dir, name);
+  let cost = 0;
+  const shape = shapeFor(job.options);
+  const options = job.options ?? {};
+  const recipe = STYLE_RECIPES[job.template] ?? null;
+  const animate = options.animate === true && styleMode(job) !== "ai_video";
+  const aiVideo = styleMode(job) === "ai_video" || recipe?.mode === "ai_video";
+  const noVoice = voiceNone(job) || recipe?.voice === "none";
+  let sources = [];
+  try {
+    assertSafePrompt(job.prompt);
+    if (job.template === "podcast-clipping") {
+      // User's own long video -> best moments cut to 9:16, joined.
+      if (!options.sourceUploadUrl) throw new Error("Podcast Clipping needs your uploaded video.");
+      log("finding the best moments");
+      await download(options.sourceUploadUrl, p("source.mp4"));
+      const moments = await findMoments(p("source.mp4"),
+        { maxMoments: 3, targetSec: Math.max(10, Number(job.duration_sec) || 30) });
+      const cuts = await cutClips(p("source.mp4"), moments, dir);
+      const list = cuts.map((c) => `file '${c.file}'`).join("\n");
+      await writeFile(p("list.txt"), list);
+      const out = p("final.mp4");
+      await run("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0",
+        "-i", p("list.txt"), "-c", "copy", "-movflags", "+faststart", out]);
+      const seconds = await durationOf(out);
+      const titles = await generateTitles({ topic: job.prompt, language: job.language }).catch(() => null);
+      return { file: out, dir, cost: 0, seconds, title: "Podcast clip", titles, sources,
+        ratio: "9:16", width: 1080, height: 1920, imageProviders: [], videoProviders: ["podcast-clipping"],
+        visualMode: "ai_video" };
+    }
+    log("writing script");
+    let script, scriptCost = 0;
+    if (job.draft?.scenes?.length) {
+      // Reviewed script from the setup page: use exactly what user approved.
+      script = { title: job.draft.title ?? "", character: job.draft.character ?? "",
+        scenes: job.draft.scenes.filter((x) => x?.narration?.trim())
+          .map((x) => ({ narration: x.narration, speech: x.speech,
+            image_prompt: x.image_prompt || x.narration, shot_prompt: x.shot_prompt || x.image_prompt })) };
+    } else if (options.search || job.template === "search-the-web") {
+      const r = await writeSourcedScript({ topic: job.prompt, language: job.language,
+        durationSec: Number(job.duration_sec) || 45 });
+      script = r.script; scriptCost = r.cost ?? 0;
+      sources = (r.sources ?? []).map((x) => ({ title: x.title ?? x.uri, url: x.uri ?? x.url }));
+    } else {
+      ({ script, cost: scriptCost } = await writeScript(job));
+    }
+    cost += scriptCost;
+    const seed = Math.floor(Math.random() * 1e9);
+    const spoken = script.scenes.map((s) => s.speech || s.narration);
+
+    // Scene timing: from the real voice track, or an even split of the
+    // asked length for sound-only styles (no narrator).
+    let scenes;
+    let t;
+    if (noVoice) {
+      const total = Math.max(5, Number(job.duration_sec) || 30);
+      const each = total / script.scenes.length;
+      scenes = script.scenes.map((s, i) => ({ ...s, start: i * each, speech: each, seconds: each }));
+      t = total;
+    } else if (aiVideo || animate) {
+      // Voice first so each AI shot is generated at its real scene length.
+      log("making the voiceover");
+      cost += await makeVoice({ text: spoken.join("\n\n"), file: p("voice.mp3"),
+        voice: job.voice, language: job.language, options });
+      ({ scenes, t } = await timeScenes(script, spoken, p("voice.mp3")));
+    }
+
+    const imageProviders = [];
+    const videoProviders = [];
+    const clipAudio = new Array(script.scenes.length).fill(null);
+
+    if (aiVideo) {
+      log(`making ${scenes.length} AI video shots`);
+      const nativeSound = options.nativeSound !== false;
+      const results = await inBatches(scenes, config.videoConcurrency, async (s, i) => {
+        const seconds = s.seconds + (i < scenes.length - 1 ? config.transition : 0);
+        const shotPrompt = [
+          s.shot_prompt || s.image_prompt,
+          script.character ? `Main character (same in every shot): ${script.character}.` : "",
+          STYLE_LOOKS[job.style] ?? "",
+          `${shape.composition}, no text, no watermark`,
+        ].filter(Boolean).join(" ");
+        try {
+          let imageFile;
+          if (options.productImageUrl) {
+            imageFile = p("product.img");
+            await download(options.productImageUrl, imageFile).catch(() => { imageFile = undefined; });
+          }
+          const r = await makeClip({ prompt: shotPrompt, imageFile, seconds, shape, seed: seed + i,
+            file: p(`raw${i}.mp4`), nativeSound });
+          const hasAudio = await normalizeClip({ clip: p(`raw${i}.mp4`), seconds, file: p(`clip${i}.mp4`), shape });
+          if (hasAudio && nativeSound) clipAudio[i] = p(`clip${i}.mp4.wav`);
+          return r;
+        } catch (e) {
+          if (e.safety) throw e;
+          // One shot failing must never fail the whole video: fall back
+          // to the old still-image scene (Ken Burns) for this shot.
+          log(`shot ${i + 1} fell back to a still picture (${String(e.message).slice(0, 100)})`);
+          const img = await makeImage({ prompt: s.image_prompt, character: script.character,
+            style: job.style, seed, file: p(`img${i}.png`), index: i, shape });
+          await sceneClip({ image: p(`img${i}.png`), seconds, index: i + seed,
+            file: p(`clip${i}.mp4`), shape, options });
+          return { cost: img.cost, provider: "still-fallback" };
+        }
+      });
+      cost += results.reduce((a, r) => a + r.cost, 0);
+      videoProviders.push(...results.map((r) => r.provider));
+    } else {
+      // The whole narration is voiced in ONE request (fewer calls = fits
+      // free-tier limits), then split across scenes by text length.
+      log(`making ${script.scenes.length} images and the voiceover`);
+      const [imageResults, voiceCost] = await Promise.all([
+        inBatches(script.scenes, config.imageConcurrency, (s, i) =>
+          makeImage({ prompt: s.image_prompt, character: script.character, style: job.style, seed, file: p(`img${i}.png`), index: i, shape })),
+        makeVoice({ text: spoken.join("\n\n"), file: p("voice.mp3"), voice: job.voice, language: job.language, options }),
+      ]);
+      cost += imageResults.reduce((a, r) => a + r.cost, 0) + voiceCost;
+      imageProviders.push(...imageResults.map((r) => r.provider));
+      ({ scenes, t } = await timeScenes(script, spoken, p("voice.mp3")));
+
+      log("animating scenes");
+      if (animate) {
+        // "Animate every scene": each picture becomes a real AI clip
+        // (image-to-video); a failed shot keeps the Ken Burns version.
+        const results = await inBatches(scenes, config.videoConcurrency, async (s, i) => {
+          const seconds = s.seconds + (i < scenes.length - 1 ? config.transition : 0);
+          try {
+            const r = await makeClip({ prompt: `${s.shot_prompt || s.image_prompt}, ${shape.composition}, no text, no watermark`,
+              imageFile: p(`img${i}.png`), seconds: Math.min(6, Math.max(4, seconds)), shape,
+              seed: seed + i, file: p(`raw${i}.mp4`), nativeSound: options.nativeSound !== false });
+            const hasAudio = await normalizeClip({ clip: p(`raw${i}.mp4`), seconds, file: p(`clip${i}.mp4`), shape });
+            if (hasAudio && options.nativeSound !== false) clipAudio[i] = p(`clip${i}.mp4.wav`);
+            return r;
+          } catch (e) {
+            if (e.safety) throw e;
+            log(`scene ${i + 1} kept as moving picture (${String(e.message).slice(0, 80)})`);
+            await sceneClip({ image: p(`img${i}.png`), seconds, index: i + seed,
+              file: p(`clip${i}.mp4`), shape, options });
+            return { cost: 0, provider: "still-fallback" };
+          }
+        });
+        cost += results.reduce((a, r) => a + r.cost, 0);
+        videoProviders.push(...results.map((r) => r.provider));
+      } else {
+        // every clip but the last runs a little longer: covered by transition
+        await inBatches(scenes, 2, (s, i) => sceneClip({
+          image: p(`img${i}.png`), seconds: s.seconds + (i < scenes.length - 1 ? config.transition : 0),
+          index: i + seed, file: p(`clip${i}.mp4`), shape, options,
+        }));
+      }
+    }
+    await makeWhoosh(p("whoosh.wav"), transitionFor(options)?.sfx ?? "whoosh");
+
+    log("adding captions, music and finishing");
+    // Sound-only styles get no word captions unless the user turned them on.
+    const captionOptions = noVoice && options.captions !== true ? { ...options, captions: false } : options;
+    await writeCaptions({ scenes, language: job.language, watermark: job.watermark, captionStyle: job.caption_style,
+      options: captionOptions, title: script.title, file: p("captions.ass"), shape });
+    const out = p("final.mp4");
+    await finalVideo({
+      clips: scenes.map((_, i) => p(`clip${i}.mp4`)), starts: scenes.map((s) => s.start),
+      voice: noVoice ? null : p("voice.mp3"), whoosh: p("whoosh.wav"), captions: p("captions.ass"),
+      music: options.music === false ? null : pickMusic(job.style, seed), seconds: t, seed,
+      look: options.look ?? "auto", style: job.style, progress: options.progress !== false,
+      file: out, shape, options, clipAudio,
+    });
+    const titles = await generateTitles({ script, topic: job.prompt, language: job.language }).catch(() => null);
+    return { file: out, dir, cost: Math.round(cost * 10000) / 10000, seconds: t, title: script.title, titles, sources,
+      ratio: shape.id, width: shape.width, height: shape.height,
+      imageProviders, videoProviders, visualMode: aiVideo || animate ? "ai_video" : "image" };
+  } catch (e) {
+    await rm(dir, { recursive: true, force: true });
+    e.cost = cost;
+    throw e;
+  }
+}
+
+async function timeScenes(script, spoken, voiceFile) {
+  const speechTotal = await durationOf(voiceFile);
+  const weights = spoken.map((x) => x.length + 8);
+  const sum = weights.reduce((a, b) => a + b, 0);
+  let t = 0;
+  const scenes = script.scenes.map((s, i) => {
+    const speech = (weights[i] / sum) * speechTotal;
+    const last = i === script.scenes.length - 1;
+    const scene = { ...s, start: t, speech, seconds: speech + (last ? TAIL : 0) };
+    t += speech;
+    return scene;
+  });
+  return { scenes, t: t + TAIL };
+}
