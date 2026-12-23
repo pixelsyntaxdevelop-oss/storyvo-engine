@@ -476,9 +476,12 @@ function overlayFilter(overlay, inLabel, outLabel, shape) {
 }
 const VIGNETTE = { none: null, light: "vignette=PI/7", medium: "vignette=PI/4.5", strong: "vignette=PI/3.2" };
 
-// Highest video bitrate that keeps the whole file under ~44 MB (audio 160 kbps), never above 10 Mbps.
-export const maxVideoKbps = (seconds) =>
-  Math.max(900, Math.min(10000, Math.floor((44 * 8 * 1000) / Math.max(1, seconds) - 160)));
+// Highest video bitrate that still fits the store: ~280 MB per file on R2, ~44 MB on Supabase.
+// Never above 10 Mbps (already more than TikTok/Reels keep), so 1-3 minute videos stay at full quality.
+export const maxVideoKbps = (seconds) => {
+  const budgetMb = config.r2Bucket && config.r2PublicBase && config.cfApiToken ? 280 : 44;
+  return Math.max(900, Math.min(10000, Math.floor((budgetMb * 8 * 1000) / Math.max(1, seconds) - 160)));
+};
 
 export async function finalVideo({ clips, starts, voice, whoosh, captions, music, seconds, seed = 0, look = "auto", style = "", progress = true, file, shape, options = {}, clipAudio = [] }) {
   const sh = shape ?? shapeFor();

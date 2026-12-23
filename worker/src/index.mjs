@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { checkConfig, config } from "./config.mjs";
 import { makeVideo } from "./pipeline.mjs";
 import { sendSeriesEmail } from "./series.mjs";
+import { saveVideo } from "./storage.mjs";
 
 // The engine: takes the next waiting video from the database, makes it, uploads it.
 //   node src/index.mjs          -> runs forever (a server such as Railway)
@@ -39,10 +40,7 @@ async function processOne(job) {
   try {
     result = await makeVideo(job, log);
     const key = `${job.user_id}/${job.id}.mp4`;
-    const { error: upErr } = await db.storage.from("videos")
-      .upload(key, await readFile(result.file), { contentType: "video/mp4", upsert: true });
-    if (upErr) throw upErr;
-    const { data } = db.storage.from("videos").getPublicUrl(key);
+    const data = { publicUrl: await saveVideo(db, key, result.file, log) };
     // Record which image provider made each scene (admin cost view); best effort only.
     try {
       const { data: row } = await db.from("videos").select("meta").eq("id", job.id).single();

@@ -27,6 +27,8 @@ export const config = {
   imageProvider: process.env.IMAGE_PROVIDER || "cloudflare",
   cfAccountId: process.env.CLOUDFLARE_ACCOUNT_ID,
   cfApiToken: process.env.CLOUDFLARE_API_TOKEN,
+  r2Bucket: process.env.R2_BUCKET ?? "storyvo-videos",
+  r2PublicBase: process.env.R2_PUBLIC_BASE ?? "https://media.storyvo.online",
   cfImageModel: process.env.CLOUDFLARE_IMAGE_MODEL || "@cf/black-forest-labs/flux-2-klein-4b",
   // Image size comes from the chosen video shape (worker/src/ratio.mjs).
   cfPricePer1kNeurons: num(process.env.CLOUDFLARE_PRICE_PER_1K_NEURONS, 0.011),

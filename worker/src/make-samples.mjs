@@ -120,3 +120,16 @@ if (only === "aura-test") {
     log(`backup voice ${v} ${lang} done`);
   }
 }
+
+// Check that finished videos can be saved to Cloudflare R2: node src/make-samples.mjs <out> r2-test
+if (only === "r2-test") {
+  const { writeFile: wf } = await import("node:fs/promises");
+  const { saveVideo } = await import("./storage.mjs");
+  const tmp = path.join(out, "r2-test.mp4");
+  await mkdir(out, { recursive: true });
+  await wf(tmp, Buffer.alloc(60 * 1024 * 1024, 7)); // 60 MB: bigger than the old 50 MB Supabase limit
+  const fakeDb = { storage: { from: () => ({ upload: async () => ({ error: new Error("fell back to Supabase") }) }) } };
+  const url = await saveVideo(fakeDb, "test/r2-check.mp4", tmp, log);
+  log(`R2 OK: ${url}`);
+  await rm(tmp, { force: true });
+}
