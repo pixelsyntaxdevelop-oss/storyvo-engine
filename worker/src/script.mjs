@@ -84,7 +84,18 @@ const SHAPE_WORDS = {
   "4:5": "short portrait videos (Instagram and Facebook feed)",
 };
 
+// Every video gets its own storytelling approach (picked from its id), so the same topic never
+// gives the same script twice.
+const OPENINGS = ["a shocking fact", "a direct question to the viewer", "the middle of the action", "a bold claim that sounds wrong",
+  "a tiny detail that turns out to matter", "a countdown or number", "\"you\" placing the viewer inside the moment", "a quiet, eerie scene"];
+const ARCS = ["mystery that is solved at the end", "rise and fall", "before and after", "three surprising layers, each bigger",
+  "chronological journey", "myth then truth", "problem, struggle, clever solution", "personal story that widens to the big picture"];
+function hashString(str) { let h = 2166136261; for (const c of String(str)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; }
+
 function buildPrompt(job, plan) {
+  const h = hashString(job.id ?? Math.random());
+  const opening = OPENINGS[h % OPENINGS.length];
+  const arc = ARCS[(h >>> 8) % ARCS.length];
   const lang = LANGUAGE_NAMES[job.language] ?? "English";
   const shapeWords = SHAPE_WORDS[shapeFor(job.options).id];
   const aiVideo = styleMode(job) === "ai_video";
@@ -95,6 +106,8 @@ Topic from the user: """${job.prompt}"""
 Narration language: ${lang}
 Visual style: ${job.style}
 ${(TEMPLATE_HINTS[job.template] || STYLE_RECIPES[job.template]?.scriptHint) ? `Format: ${TEMPLATE_HINTS[job.template] || STYLE_RECIPES[job.template].scriptHint}\n` : ""}${job.options?.cloneStructure ? `Copy this STRUCTURE only (new original content, never the source footage): hook: ${job.options.cloneStructure.hook}; shots: ${(job.options.cloneStructure.shots ?? []).join(", ")}; pacing: ${job.options.cloneStructure.pacing}.\n` : ""}${job.options?.storyText ? `The user pasted their own story; retell it faithfully:\n"""${String(job.options.storyText).slice(0, 3000)}"""\n` : ""}Length: about ${job.duration_sec} seconds of narration, exactly ${plan.scenes} scenes, about ${plan.wordsPerScene} words of narration per scene (${plan.words} words total).
+
+Storytelling for THIS video: open with ${opening}; shape it as ${arc}. Pick fresh, specific details (names, places, numbers) rather than the most common version of this story.
 
 Rules:
 - Scene 1 opens with a strong hook in the first sentence.
@@ -135,7 +148,7 @@ async function askOnce(job, plan) {
     headers: { "Content-Type": "application/json", "x-goog-api-key": config.geminiKey },
     body: JSON.stringify({
       contents: [{ role: "user", parts: [{ text: buildPrompt(job, plan) }] }],
-      generationConfig: { responseMimeType: "application/json", temperature: 0.9 },
+      generationConfig: { responseMimeType: "application/json", temperature: 1.0, seed: hashString(job.id ?? Math.random()) % 2 ** 31 },
     }),
   });
   if (!res.ok) {
