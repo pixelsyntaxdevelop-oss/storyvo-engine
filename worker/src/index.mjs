@@ -54,11 +54,46 @@ let stopping = false;
 process.on("SIGTERM", () => (stopping = true)); // finish the current video, then stop
 process.on("SIGINT", () => (stopping = true));
 
-// Messages users see when something goes wrong (their credits are refunded automatically)
+// Messages users see when something goes wrong. Credits are always
+// refunded automatically by refund_video (idempotent: only a queued/
+// processing video is refunded, once, with a ledger entry). The user
+// gets a clear, honest reason category -- never raw provider errors.
 function friendly(e) {
   const m = String(e?.message ?? e);
   if (/content rules|safety filter|blocked|free image limit|refunded/i.test(m)) return m;
-  return "We could not make this video. Your credits were refunded. Please try again.";
+  const tail = "Your credits were refunded in full. Please try again in a few minutes.";
+  if (/all image providers failed|image provider|image service/i.test(m))
+    return `Our image service is busy right now, so this video could not be finished. ${tail}`;
+  if (/voice service unavailable|voice.*returned no audio/i.test(m))
+    return `Our voice service is busy right now, so this video could not be finished. ${tail}`;
+  if (/script writer|no usable scenes|no scenes|unreadable answer/i.test(m))
+    return `We could not write a script for this idea. ${tail} A slightly different topic usually works.`;
+  if (/timed out|timeout/i.test(m))
+    return `This video took too long to make and was stopped. ${tail}`;
+  return `We could not make this video. ${tail}`;
+}
+
+// Write the real per-video usage (migration 024 columns + usage jsonb).
+// Best effort only: before migration 024 is applied these columns do not
+// exist and the update fails -- that must never fail or delay a video,
+// so it is logged and swallowed. cost_usd (the estimated cost) is
+// written separately by finish_video / the failure path as before.
+async function saveUsage(job, usage, totalSeconds) {
+  if (!usage) return;
+  try {
+    const full = { ...usage, total_seconds: Math.round(totalSeconds * 10) / 10 };
+    const { error } = await db.from("videos").update({
+      usage: full,
+      images_count: usage.images ?? null,
+      voice_chars: usage.voice_chars ?? null,
+      voice_calls: usage.voice_calls ?? null,
+      voice_provider: usage.voice_provider ?? null,
+      script_input_tokens: usage.script_input_tokens ?? null,
+      script_output_tokens: usage.script_output_tokens ?? null,
+      render_seconds: usage.render_seconds ?? null,
+    }).eq("id", job.id);
+    if (error) console.warn(`usage not saved (migration 024 applied?): ${error.message}`);
+  } catch (e) { console.warn(`usage not saved: ${e.message}`); }
 }
 
 async function processOne(job) {
@@ -82,6 +117,7 @@ async function processOne(job) {
         visual_mode: result.visualMode ?? "image", ratio: result.ratio ?? "9:16",
         titles: result.titles ?? null, sources: result.sources ?? [] } }).eq("id", job.id);
     } catch (e) { console.warn(`could not save image providers: ${e.message}`); }
+    await saveUsage(job, result.usage, (Date.now() - t0) / 1000);
     const { error } = await db.rpc("finish_video", { p_video: job.id, p_url: data.publicUrl, p_cost: result.cost });
     if (error) throw error;
     // "Your video is ready" email AFTER finish_video: the dashboard shows the
@@ -104,9 +140,14 @@ async function processOne(job) {
     log(`done in ${((Date.now() - t0) / 1000).toFixed(0)}s, ${result.seconds.toFixed(1)}s video, cost $${result.cost}`);
   } catch (e) {
     console.error(`[${job.id.slice(0, 8)}] failed:`, e);
-    // keep the real cost even for failed videos, so the admin page shows true spending
-    await db.from("videos").update({ cost_usd: e.cost ?? 0 }).eq("id", job.id);
-    await db.rpc("refund_video", { p_video: job.id, p_error: friendly(e) });
+    // Keep the real cost + usage even for failed videos, so the admin
+    // page shows true spending. The refund itself must always run, so
+    // the bookkeeping above it can never throw past this point.
+    try { await db.from("videos").update({ cost_usd: e.cost ?? 0 }).eq("id", job.id); }
+    catch (e2) { console.warn(`could not save failed cost: ${e2.message}`); }
+    await saveUsage(job, e.usage, (Date.now() - t0) / 1000);
+    const { error: rErr } = await db.rpc("refund_video", { p_video: job.id, p_error: friendly(e) });
+    if (rErr) console.error(`[${job.id.slice(0, 8)}] refund failed:`, rErr.message);
   } finally {
     if (result?.dir) await rm(result.dir, { recursive: true, force: true });
   }
@@ -133,9 +174,10 @@ if (DRAIN && START_JITTER_SECONDS > 0) await sleep(START_JITTER_SECONDS);
 while (!stopping) {
   // Batch limits are checked BEFORE claiming, so a job never holds a video
   // it cannot finish. claim_next_video is atomic (FOR UPDATE SKIP LOCKED)
-  // and fair (migration 023: round-robin by user, everyone's first video
-  // before anyone's second), so parallel jobs can never take the same one
-  // and one user's batch cannot block everyone else.
+  // and fair (migration 023 round-robin by user; migration 024 adds the
+  // paid priority lane, a 10-minute anti-starvation promotion for free
+  // videos, and per-user concurrency caps), so parallel jobs can never
+  // take the same one and one user's batch cannot block everyone else.
   if (DRAIN && MAX_VIDEOS > 0 && made >= MAX_VIDEOS) {
     console.log(`batch limit reached (${made} video(s)); a fresh run continues if the queue is still long`);
     await socialWork();

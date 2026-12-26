@@ -242,41 +242,48 @@ export function parseVoiceId(voice) {
   return { provider: "gemini", id: GEMINI_VOICES[config.ttsVoice] ?? "Charon", legacy: config.ttsVoice };
 }
 
-// Returns the cost of the voiceover in dollars (at paid prices).
-// Fallback chain: chosen provider -> Gemini -> Aura-2 (English/Spanish) -> clear error.
+// Returns { cost, provider, chars, calls } for the voiceover (cost in
+// dollars at paid prices; chars/calls are the real usage, for the admin
+// cost view). Fallback chain, so one provider failing never kills the
+// video: configured provider (fal/Aura) -> chosen voice's provider
+// (Azure/Gemini) -> Gemini -> Aura-2 (English/Spanish) -> clear error.
+// Every step already retries busy (429/5xx) answers with jittered
+// backoff inside post()/the provider functions.
 export async function makeVoice({ text, file, voice, language = "en", options = {} }) {
-  if (config.mock) return mockVoice(text, file);
+  const chars = String(text).length;
+  if (config.mock) return { cost: await mockVoice(text, file), provider: "mock", chars, calls: 1 };
   const chosen = parseVoiceId(voice);
   const legacy = chosen.legacy ?? "George"; // for Aura speaker matching
-  if (config.ttsProvider === "fal" && chosen.provider !== "azure") return falVoice(text, file, legacy);
-  if (config.ttsProvider === "aura" && chosen.provider !== "azure") {
-    return auraVoice(text, file, legacy, String(language).slice(0, 2) === "es" ? "es" : "en");
-  }
+  const lang = String(language).slice(0, 2);
   const errors = [];
-  if (chosen.provider === "azure") {
+  const attempt = async (provider, calls, fn) => {
     try {
-      return await azureVoice(text, file, chosen.id, options);
+      return { cost: await fn(), provider, chars, calls };
     } catch (e) {
-      errors.push(`Azure: ${e.message}`);
-      console.warn(`Azure voice unavailable, falling back to Gemini (${String(e.message).slice(0, 120)})`);
+      errors.push(`${provider}: ${e.message}`);
+      console.warn(`${provider} voice unavailable, trying next (${String(e.message).slice(0, 120)})`);
+      return null;
     }
+  };
+  let r = null;
+  if (config.ttsProvider === "fal" && chosen.provider !== "azure") {
+    r = await attempt("fal", 1, () => falVoice(text, file, legacy));
+  } else if (config.ttsProvider === "aura" && chosen.provider !== "azure") {
+    const auraLang = lang === "es" ? "es" : "en";
+    r = await attempt("aura", splitText(text, 1800).length, () => auraVoice(text, file, legacy, auraLang));
   }
-  try {
-    return await geminiVoice(text, file, chosen.provider === "gemini" ? chosen.id : GEMINI_VOICES[legacy], true);
-  } catch (e) {
-    errors.push(`Gemini: ${e.message}`);
-    const lang = String(language).slice(0, 2);
-    const canBackup = (lang === "en" || lang === "es") && config.cfAccountId && config.cfApiToken;
-    if (canBackup) {
-      console.warn(`Gemini voice unavailable (${e.status ?? "?"}), using Aura-2 backup voice`);
-      try {
-        return await auraVoice(text, file, legacy, lang);
-      } catch (e2) {
-        errors.push(`Aura-2: ${e2.message}`);
-      }
-    }
-    throw new Error(`Voice service unavailable. ${errors.join(" | ")}`.slice(0, 500));
+  if (!r && chosen.provider === "azure") {
+    r = await attempt("azure", splitText(text, 1200).length, () => azureVoice(text, file, chosen.id, options));
   }
+  if (!r) {
+    r = await attempt("gemini", 1,
+      () => geminiVoice(text, file, chosen.provider === "gemini" ? chosen.id : GEMINI_VOICES[legacy], true));
+  }
+  if (!r && (lang === "en" || lang === "es") && config.cfAccountId && config.cfApiToken) {
+    r = await attempt("aura", splitText(text, 1800).length, () => auraVoice(text, file, legacy, lang));
+  }
+  if (!r) throw new Error(`Voice service unavailable. ${errors.join(" | ")}`.slice(0, 500));
+  return r;
 }
 
 // Split long narration into provider-sized parts on sentence boundaries.

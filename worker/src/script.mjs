@@ -173,7 +173,9 @@ export const scriptModels = () => [...new Set([config.geminiModel,
 async function askOnce(job, plan) {
   let res;
   let lastErr = "";
+  let usedModel = "";
   for (const model of scriptModels()) {
+    usedModel = model;
     res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: "POST",
       signal: AbortSignal.timeout(45000),
@@ -214,7 +216,9 @@ async function askOnce(job, plan) {
 
   const u = data.usageMetadata ?? {};
   const cost = ((u.promptTokenCount ?? 0) * config.geminiInputPerM + (u.candidatesTokenCount ?? 0) * config.geminiOutputPerM) / 1e6;
-  return { script, cost };
+  // Real token usage for the admin cost view (migration 024 columns).
+  return { script, cost, usage: { model: usedModel,
+    inputTokens: u.promptTokenCount ?? 0, outputTokens: u.candidatesTokenCount ?? 0 } };
 }
 
 // Up to 4 tries: the free tier is sometimes busy (503/429) or answers in an odd shape.
@@ -249,5 +253,5 @@ function mockScript(job, plan) {
     image_prompt: `scene ${i + 1}`,
     shot_prompt: `slow push-in, scene ${i + 1} in motion, soft natural light, no text, no watermark`,
   }));
-  return { script: { title: job.prompt, character: "", scenes }, cost: 0 };
+  return { script: { title: job.prompt, character: "", scenes }, cost: 0, usage: { model: "mock", inputTokens: 0, outputTokens: 0 } };
 }

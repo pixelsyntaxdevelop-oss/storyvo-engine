@@ -44,6 +44,12 @@ export async function makeVideo(job, log = console.log) {
   const dir = await mkdtemp(path.join(tmpdir(), "storyvo-"));
   const p = (name) => path.join(dir, name);
   let cost = 0;
+  // Real usage for the admin cost view (migration 024): filled in as each
+  // stage runs, returned on success and attached to the error on failure
+  // so even a failed video shows what it actually consumed.
+  const usage = { images: 0, video_shots: 0, voice_chars: 0, voice_calls: 0,
+    voice_provider: null, script_model: null, script_input_tokens: 0,
+    script_output_tokens: 0, scenes: 0, render_seconds: 0 };
   const shape = shapeFor(job.options);
   const options = job.options ?? {};
   const recipe = STYLE_RECIPES[job.template] ?? null;
@@ -68,9 +74,10 @@ export async function makeVideo(job, log = console.log) {
         "-i", p("list.txt"), "-c", "copy", "-movflags", "+faststart", out]);
       const seconds = await durationOf(out);
       const titles = await generateTitles({ topic: job.prompt, language: job.language }).catch(() => null);
+      usage.render_seconds = Math.round((Date.now() - t0) / 100) / 10;
       return { file: out, dir, cost: 0, seconds, title: "Podcast clip", titles, sources,
         ratio: "9:16", width: 1080, height: 1920, imageProviders: [], videoProviders: ["podcast-clipping"],
-        visualMode: "ai_video" };
+        visualMode: "ai_video", usage };
     }
     log("writing script");
     let script, scriptCost = 0;
@@ -84,11 +91,19 @@ export async function makeVideo(job, log = console.log) {
       const r = await writeSourcedScript({ topic: job.prompt, language: job.language,
         durationSec: Number(job.duration_sec) || 45 });
       script = r.script; scriptCost = r.cost ?? 0;
+      if (r.usage) { usage.script_model = r.usage.model ?? null;
+        usage.script_input_tokens = r.usage.inputTokens ?? 0;
+        usage.script_output_tokens = r.usage.outputTokens ?? 0; }
       sources = (r.sources ?? []).map((x) => ({ title: x.title ?? x.uri, url: x.uri ?? x.url }));
     } else {
-      ({ script, cost: scriptCost } = await writeScript(job));
+      const r = await writeScript(job);
+      script = r.script; scriptCost = r.cost ?? 0;
+      if (r.usage) { usage.script_model = r.usage.model ?? null;
+        usage.script_input_tokens = r.usage.inputTokens ?? 0;
+        usage.script_output_tokens = r.usage.outputTokens ?? 0; }
     }
     cost += scriptCost;
+    usage.scenes = script.scenes.length;
     lap("script done");
     // Titles are a separate Gemini call: run it alongside images/voice/render
     // instead of serially after the final encode (was pure added wait).
@@ -110,8 +125,10 @@ export async function makeVideo(job, log = console.log) {
     } else if (aiVideo || animate) {
       // Voice first so each AI shot is generated at its real scene length.
       log("making the voiceover");
-      cost += await makeVoice({ text: spoken.join("\n\n"), file: p("voice.mp3"),
+      const v = await makeVoice({ text: spoken.join("\n\n"), file: p("voice.mp3"),
         voice: job.voice, language: job.language, options });
+      cost += v.cost;
+      usage.voice_chars = v.chars; usage.voice_calls = v.calls; usage.voice_provider = v.provider;
       ({ scenes, t } = await timeScenes(script, spoken, p("voice.mp3")));
     }
 
@@ -155,18 +172,20 @@ export async function makeVideo(job, log = console.log) {
       });
       cost += results.reduce((a, r) => a + r.cost, 0);
       videoProviders.push(...results.map((r) => r.provider));
+      usage.video_shots = results.filter((r) => r.provider !== "still-fallback").length;
+      usage.images += results.filter((r) => r.provider === "still-fallback").length;
     } else {
       // The whole narration is voiced in ONE request (fewer calls = fits
       // free-tier limits), then split across scenes by text length.
       log(`making ${script.scenes.length} images and the voiceover`);
       // Faster: each scene's moving clip starts as soon as its picture and
       // the voice timing are ready, instead of waiting for every picture.
-      const voiceP = noVoice ? Promise.resolve(0)
+      const voiceP = noVoice ? Promise.resolve(null)
         : makeVoice({ text: spoken.join("\n\n"), file: p("voice.mp3"), voice: job.voice, language: job.language, options });
-      const timingP = voiceP.then(async (vc) => {
+      const timingP = voiceP.then(async (v) => {
         // sound-only stories keep the even split made above
         if (!noVoice) ({ scenes, t } = await timeScenes(script, spoken, p("voice.mp3")));
-        return vc;
+        return v;
       });
       timingP.catch(() => {});
       const ffmpegSlot = limiter(config.ffmpegConcurrency);
@@ -183,8 +202,11 @@ export async function makeVideo(job, log = console.log) {
         }
         return r;
       });
-      const voiceCost = await timingP;
-      cost += imageResults.reduce((a, r) => a + r.cost, 0) + voiceCost;
+      const voice = await timingP;
+      cost += imageResults.reduce((a, r) => a + r.cost, 0) + (voice?.cost ?? 0);
+      if (voice) { usage.voice_chars = voice.chars; usage.voice_calls = voice.calls;
+        usage.voice_provider = voice.provider; }
+      usage.images += imageResults.length;
       imageProviders.push(...imageResults.map((r) => r.provider));
 
       log("animating scenes");
@@ -210,6 +232,7 @@ export async function makeVideo(job, log = console.log) {
         });
         cost += results.reduce((a, r) => a + r.cost, 0);
         videoProviders.push(...results.map((r) => r.provider));
+        usage.video_shots = results.filter((r) => r.provider !== "still-fallback").length;
       } else {
         await Promise.all(early);
       }
@@ -231,12 +254,17 @@ export async function makeVideo(job, log = console.log) {
     });
     lap("final render done");
     const titles = await titlesP;
+    usage.render_seconds = Math.round((Date.now() - t0) / 100) / 10;
+    usage.image_providers = imageProviders;
+    usage.video_providers = videoProviders;
     return { file: out, dir, cost: Math.round(cost * 10000) / 10000, seconds: t, title: script.title, titles, sources,
       ratio: shape.id, width: shape.width, height: shape.height,
-      imageProviders, videoProviders, visualMode: aiVideo || animate ? "ai_video" : "image" };
+      imageProviders, videoProviders, visualMode: aiVideo || animate ? "ai_video" : "image", usage };
   } catch (e) {
     await rm(dir, { recursive: true, force: true });
-    e.cost = cost;
+    e.cost = Math.round(cost * 10000) / 10000;
+    usage.render_seconds = Math.round((Date.now() - t0) / 100) / 10;
+    e.usage = usage;
     throw e;
   }
 }
