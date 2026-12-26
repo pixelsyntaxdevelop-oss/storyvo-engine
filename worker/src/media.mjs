@@ -5,6 +5,10 @@ import { run } from "./ffmpeg.mjs";
 import { shapeFor } from "./ratio.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Backoff with jitter: with up to 20 renders in parallel, identical fixed
+// waits would make every job retry in the same second (thundering herd)
+// and trip the provider limit again. Randomising 0.5x-1.5x spreads them.
+const backoff = (baseMs, attempt) => sleep(baseMs * attempt * (0.5 + Math.random()));
 
 // POST with retries: busy (429) or a short hiccup (5xx) waits and tries again
 async function post(url, headers, body, name, tries = 4) {
@@ -13,7 +17,7 @@ async function post(url, headers, body, name, tries = 4) {
     if (res.ok) return res.json();
     const text = (await res.text()).slice(0, 400);
     if ((res.status === 429 || res.status >= 500) && attempt < tries) {
-      await sleep(res.status === 429 ? 12000 * attempt : 3000 * attempt);
+      await backoff(res.status === 429 ? 8000 : 3000, attempt);
       continue;
     }
     const err = new Error(`${name} error ${res.status}: ${text}`);
@@ -179,7 +183,7 @@ async function postForm(url, headers, form, name, tries = 4) {
     if (res.ok) return res.json();
     const text = (await res.text()).slice(0, 400);
     if ((res.status === 429 || res.status >= 500) && attempt < tries) {
-      await sleep(res.status === 429 ? 12000 * attempt : 3000 * attempt);
+      await backoff(res.status === 429 ? 8000 : 3000, attempt);
       continue;
     }
     const err = new Error(`${name} error ${res.status}: ${text}`);
@@ -331,7 +335,7 @@ async function azureVoice(text, file, voiceId, options = {}) {
         });
         if (res.ok) { audio = Buffer.from(await res.arrayBuffer()); break; }
         const msg = (await res.text()).slice(0, 300);
-        if ((res.status === 429 || res.status >= 500) && attempt < 3) { await sleep(4000 * attempt); continue; }
+        if ((res.status === 429 || res.status >= 500) && attempt < 3) { await backoff(4000, attempt); continue; }
         const err = new Error(`Azure voice error ${res.status}: ${msg}`);
         err.status = res.status;
         throw err;
@@ -382,7 +386,7 @@ async function auraVoice(text, file, voice, lang) {
         break;
       }
       const msg = (await res.text()).slice(0, 300);
-      if ((res.status === 429 || res.status >= 500) && attempt < 3) { await sleep(4000 * attempt); continue; }
+      if ((res.status === 429 || res.status >= 500) && attempt < 3) { await backoff(4000, attempt); continue; }
       throw new Error(`Backup voice error ${res.status}: ${msg}`);
     }
     const f = `${file}.part${i}.mp3`;

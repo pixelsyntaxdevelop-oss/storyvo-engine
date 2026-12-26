@@ -13,7 +13,7 @@ const DRAIN = process.argv.includes("--drain");
 // One GitHub Actions job makes at most this many videos, then exits and the
 // workflow starts a fresh run if the queue is still long. That keeps every
 // job well inside its 30-minute timeout however long the queue gets, and
-// lets up to 6 jobs share a big queue (see .github/workflows/render.yml).
+// lets up to 20 jobs share a big queue (see .github/workflows/render.yml).
 // 0 = no limit (a server running the engine forever).
 const MAX_VIDEOS = Number(process.env.MAX_VIDEOS_PER_RUN || 0);
 // Stop CLAIMING new videos after this many minutes (the one in progress
@@ -22,6 +22,13 @@ const MAX_VIDEOS = Number(process.env.MAX_VIDEOS_PER_RUN || 0);
 const CLAIM_CUTOFF_MIN = Number(process.env.CLAIM_CUTOFF_MINUTES || 0);
 // Only one parallel job does the social posting/stats work.
 const SOCIAL = process.env.SOCIAL_WORK !== "0";
+// Parallel slots stagger their first claim by slot number (the workflow
+// sets START_JITTER_SECONDS = slot-1, so 0-19s): 20 jobs starting in the
+// same second would fire 20 Gemini script calls at once and trip the
+// free-tier per-minute limit; spreading them over ~20 seconds plus the
+// model fallback chain keeps most calls under it. The wait happens
+// BEFORE claiming, so no video sits in "processing" while waiting.
+const START_JITTER_SECONDS = Number(process.env.START_JITTER_SECONDS || 0);
 // Mock mode must never touch the real queue: it would claim real users'
 // videos and "finish" them with fake pictures/voice. The render workflow
 // hard-codes MOCK_APIS=0; safe mock testing uses render-test.yml, which has
@@ -116,10 +123,13 @@ async function socialWork() {
 }
 const startedAt = Date.now();
 let made = 0;
+if (DRAIN && START_JITTER_SECONDS > 0) await sleep(START_JITTER_SECONDS);
 while (!stopping) {
   // Batch limits are checked BEFORE claiming, so a job never holds a video
-  // it cannot finish. claim_next_video is atomic (FOR UPDATE SKIP LOCKED,
-  // oldest created_at first), so parallel jobs can never take the same one.
+  // it cannot finish. claim_next_video is atomic (FOR UPDATE SKIP LOCKED)
+  // and fair (migration 023: round-robin by user, everyone's first video
+  // before anyone's second), so parallel jobs can never take the same one
+  // and one user's batch cannot block everyone else.
   if (DRAIN && MAX_VIDEOS > 0 && made >= MAX_VIDEOS) {
     console.log(`batch limit reached (${made} video(s)); a fresh run continues if the queue is still long`);
     break;

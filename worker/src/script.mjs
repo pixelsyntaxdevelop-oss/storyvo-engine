@@ -227,7 +227,7 @@ export async function writeScript(job) {
     } catch (e) {
       last = e;
       if (!e.retry || attempt === 4) break;
-      await new Promise((ok) => setTimeout(ok, 4000 * attempt));
+      await new Promise((ok) => setTimeout(ok, 4000 * attempt * (0.5 + Math.random()))); // jitter: parallel jobs must not retry in lockstep
     }
   }
   throw last;
