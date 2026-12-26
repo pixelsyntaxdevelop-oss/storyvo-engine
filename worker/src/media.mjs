@@ -10,14 +10,28 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // and trip the provider limit again. Randomising 0.5x-1.5x spreads them.
 const backoff = (baseMs, attempt) => sleep(baseMs * attempt * (0.5 + Math.random()));
 
+// A hung request must never stall a video: every call has a deadline, and a
+// timeout is marked 503 so image/voice fallbacks hand over to the next provider.
+async function timedFetch(url, opts, timeoutMs, name) {
+  try {
+    return await fetch(url, { ...opts, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) {
+    if (e?.name === "TimeoutError" || e?.name === "AbortError") {
+      const err = new Error(`${name} timed out after ${Math.round(timeoutMs / 1000)}s`);
+      err.status = 503;
+      throw err;
+    }
+    throw e;
+  }
+}
 // POST with retries: busy (429) or a short hiccup (5xx) waits and tries again
-async function post(url, headers, body, name, tries = 4) {
+async function post(url, headers, body, name, tries = 4, timeoutMs = 90000) {
   for (let attempt = 1; ; attempt++) {
-    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+    const res = await timedFetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) }, timeoutMs, name);
     if (res.ok) return res.json();
     const text = (await res.text()).slice(0, 400);
     if ((res.status === 429 || res.status >= 500) && attempt < tries) {
-      await backoff(res.status === 429 ? 8000 : 3000, attempt);
+      await backoff(res.status === 429 ? 3000 : 1500, attempt);
       continue;
     }
     const err = new Error(`${name} error ${res.status}: ${text}`);
@@ -27,7 +41,7 @@ async function post(url, headers, body, name, tries = 4) {
 }
 
 async function download(url, file) {
-  const res = await fetch(url);
+  const res = await timedFetch(url, {}, 30000, "Download");
   if (!res.ok) throw new Error(`Download failed ${res.status}`);
   await writeFile(file, Buffer.from(await res.arrayBuffer()));
 }
@@ -123,7 +137,7 @@ async function deepinfraImage(prompt, seed, file, shape) {
     { Authorization: `Bearer ${config.deepinfraKey}` },
     { prompt: prompt.slice(0, 2000), width: shape.imageWidth, height: shape.imageHeight,
       num_inference_steps: steps, num_images: 1, seed },
-    "DeepInfra image", 1);
+    "DeepInfra image", 1, 60000);
   const buf = parseDeepInfraImage(data);
   if (!buf?.length) throw new Error("DeepInfra image service returned no image");
   await writeFile(file, buf);
@@ -156,9 +170,9 @@ async function cloudflareImage(prompt, _seed, file, shape) {
         form.append("prompt", prompt.slice(0, 2000));
         form.append("width", String(shape.imageWidth));
         form.append("height", String(shape.imageHeight));
-        b64 = (await postForm(url(model), auth, form, "Cloudflare image", 1))?.result?.image;
+        b64 = (await postForm(url(model), auth, form, "Cloudflare image", 1, 60000))?.result?.image;
       } else {
-        const data = await post(url(model), auth, { prompt: prompt.slice(0, 2000), steps: 4, width: shape.imageWidth, height: shape.imageHeight }, "Cloudflare image", 1);
+        const data = await post(url(model), auth, { prompt: prompt.slice(0, 2000), steps: 4, width: shape.imageWidth, height: shape.imageHeight }, "Cloudflare image", 1, 60000);
         b64 = data?.result?.image;
       }
     } catch (e) {
@@ -177,13 +191,13 @@ async function cloudflareImage(prompt, _seed, file, shape) {
 }
 
 // Same retries as post(), for models that take a multipart form
-async function postForm(url, headers, form, name, tries = 4) {
+async function postForm(url, headers, form, name, tries = 4, timeoutMs = 60000) {
   for (let attempt = 1; ; attempt++) {
-    const res = await fetch(url, { method: "POST", headers, body: form });
+    const res = await timedFetch(url, { method: "POST", headers, body: form }, timeoutMs, name);
     if (res.ok) return res.json();
     const text = (await res.text()).slice(0, 400);
     if ((res.status === 429 || res.status >= 500) && attempt < tries) {
-      await backoff(res.status === 429 ? 8000 : 3000, attempt);
+      await backoff(res.status === 429 ? 3000 : 1500, attempt);
       continue;
     }
     const err = new Error(`${name} error ${res.status}: ${text}`);
@@ -195,7 +209,7 @@ async function postForm(url, headers, form, name, tries = 4) {
 async function falImage(prompt, seed, file, shape) {
   const result = await post(`https://fal.run/${config.falImageModel}`, { Authorization: `Key ${config.falKey}` }, {
     prompt, image_size: { width: shape.imageWidth, height: shape.imageHeight }, num_inference_steps: 4, num_images: 1, seed, enable_safety_checker: true,
-  }, "fal image", 1);
+  }, "fal image", 1, 60000);
   const url = result.images?.[0]?.url;
   if (!url) throw new Error("Image model returned no image");
   if (result.has_nsfw_concepts?.[0]) throw new Error("NSFW: image blocked by the safety filter");
@@ -286,7 +300,7 @@ export function splitText(text, maxChars) {
 // Join mp3 parts into one file with ffmpeg (used by Azure and Aura-2).
 async function joinAudio(files, file) {
   if (files.length === 1) {
-    await run("ffmpeg", ["-y", "-i", files[0], "-c:a", "libmp3lame", "-b:a", "160k", file]);
+    await run("ffmpeg", ["-y", "-i", files[0], "-c:a", "copy", file]); // already mp3: no re-encode
     return;
   }
   const list = `${file}.txt`;
@@ -314,16 +328,16 @@ async function azureVoice(text, file, voiceId, options = {}) {
   const pitch = prosodyValue(options.voicePitch);
   const url = `https://${config.azureSpeechRegion}.tts.speech.microsoft.com/cognitiveservices/v1`;
   const parts = splitText(text, 1200);
-  const files = [];
+  const files = new Array(parts.length);
   try {
-    for (let i = 0; i < parts.length; i++) {
-      let inner = xmlEsc(parts[i]);
+    await inBatches(parts, 3, async (part, i) => {
+      let inner = xmlEsc(part);
       if (rate || pitch) inner = `<prosody${rate ? ` rate="${rate}"` : ""}${pitch ? ` pitch="${pitch}"` : ""}>${inner}</prosody>`;
       if (style) inner = `<mstts:express-as style="${style}">${inner}</mstts:express-as>`;
       const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="${locale}"><voice name="${voiceId}">${inner}</voice></speak>`;
       let audio;
       for (let attempt = 1; ; attempt++) {
-        const res = await fetch(url, {
+        const res = await timedFetch(url, {
           method: "POST",
           headers: {
             "Ocp-Apim-Subscription-Key": config.azureSpeechKey,
@@ -332,10 +346,10 @@ async function azureVoice(text, file, voiceId, options = {}) {
             "User-Agent": "Storyvo",
           },
           body: ssml,
-        });
+        }, 60000, "Azure voice");
         if (res.ok) { audio = Buffer.from(await res.arrayBuffer()); break; }
         const msg = (await res.text()).slice(0, 300);
-        if ((res.status === 429 || res.status >= 500) && attempt < 3) { await backoff(4000, attempt); continue; }
+        if ((res.status === 429 || res.status >= 500) && attempt < 3) { await backoff(2000, attempt); continue; }
         const err = new Error(`Azure voice error ${res.status}: ${msg}`);
         err.status = res.status;
         throw err;
@@ -343,11 +357,11 @@ async function azureVoice(text, file, voiceId, options = {}) {
       if (!audio?.length) throw new Error("Azure voice returned no audio");
       const f = `${file}.azure${i}.mp3`;
       await writeFile(f, audio);
-      files.push(f);
-    }
+      files[i] = f;
+    });
     await joinAudio(files, file);
   } finally {
-    await Promise.all(files.map((f) => rm(f, { force: true })));
+    await Promise.all(files.filter(Boolean).map((f) => rm(f, { force: true })));
   }
   return (text.length / 1e6) * config.azurePricePer1M;
 }
@@ -366,15 +380,15 @@ async function auraVoice(text, file, voice, lang) {
   const url = `https://api.cloudflare.com/client/v4/accounts/${config.cfAccountId}/ai/run/${model}`;
   // Aura reads up to ~2,000 characters at a time, so long scripts are voiced in parts and joined.
   const parts = splitText(text, 1800);
-  const files = [];
-  for (let i = 0; i < parts.length; i++) {
+  const files = new Array(parts.length);
+  await inBatches(parts, 3, async (part, i) => {
     let audio;
     for (let attempt = 1; ; attempt++) {
-      const res = await fetch(url, {
+      const res = await timedFetch(url, {
         method: "POST",
         headers: { Authorization: `Bearer ${config.cfApiToken}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ text: parts[i], speaker, encoding: "mp3" }),
-      });
+        body: JSON.stringify({ text: part, speaker, encoding: "mp3" }),
+      }, 60000, "Backup voice");
       if (res.ok) {
         const type = res.headers.get("content-type") ?? "";
         if (type.includes("json")) {
@@ -386,13 +400,13 @@ async function auraVoice(text, file, voice, lang) {
         break;
       }
       const msg = (await res.text()).slice(0, 300);
-      if ((res.status === 429 || res.status >= 500) && attempt < 3) { await backoff(4000, attempt); continue; }
+      if ((res.status === 429 || res.status >= 500) && attempt < 3) { await backoff(2000, attempt); continue; }
       throw new Error(`Backup voice error ${res.status}: ${msg}`);
     }
     const f = `${file}.part${i}.mp3`;
     await writeFile(f, audio);
-    files.push(f);
-  }
+    files[i] = f;
+  });
   await joinAudio(files, file);
   await Promise.all(files.map((f) => rm(f, { force: true })));
   return (text.length / 1000) * 0.03; // $0.03 per 1k characters

@@ -66,7 +66,7 @@ export async function sceneClip({ image, seconds, index, file, shape, options = 
     "format=yuv420p",
   ].join(",");
   await run("ffmpeg", ["-y", "-loop", "1", "-i", image, "-vf", vf, "-frames:v", String(frames),
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", String(fps), "-an", file]);
+    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-threads", "2", "-r", String(fps), "-an", file]);
 }
 
 // This scene's piece of the voice track (padded with silence at the very end)
@@ -92,7 +92,7 @@ export async function normalizeClip({ clip, seconds, file, shape }) {
     "format=yuv420p",
   ].join(",");
   await run("ffmpeg", ["-y", "-i", clip, "-vf", vf, "-an",
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", String(config.fps), file]);
+    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-threads", "2", "-r", String(config.fps), file]);
   try {
     await run("ffmpeg", ["-y", "-i", clip, "-vn", "-af", `apad,atrim=0:${seconds.toFixed(3)}`,
       "-ar", "44100", "-ac", "2", `${file}.wav`]);

@@ -16,13 +16,14 @@ export async function saveVideo(db, key, file, log = console.log) {
           headers: { Authorization: `Bearer ${config.cfApiToken}`, "Content-Type": "video/mp4",
             "Cache-Control": "public, max-age=31536000, immutable" },
           body,
+          signal: AbortSignal.timeout(180000),
         });
         if (res.ok) return `${config.r2PublicBase.replace(/\/$/, "")}/${key}`;
         log(`R2 upload try ${attempt} failed (${res.status})`);
       } catch (e) {
         log(`R2 upload try ${attempt} failed (${String(e.message).slice(0, 80)})`);
       }
-      await new Promise((r) => setTimeout(r, 2000 * attempt));
+      if (attempt < 3) await new Promise((r) => setTimeout(r, 1000 * attempt));
     }
     log("R2 not available, saving to Supabase instead");
   }

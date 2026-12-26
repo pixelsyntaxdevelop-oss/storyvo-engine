@@ -39,6 +39,8 @@ const TAIL = 0.6; // seconds of quiet after the last word
 // prompt -> script -> pictures or AI video shots + voice -> captions + music -> one MP4
 // Returns the finished file and the API cost in dollars (at paid prices, even when a free tier was used).
 export async function makeVideo(job, log = console.log) {
+  const t0 = Date.now();
+  const lap = (what) => log(`[time] ${what}: ${((Date.now() - t0) / 1000).toFixed(1)}s elapsed`);
   const dir = await mkdtemp(path.join(tmpdir(), "storyvo-"));
   const p = (name) => path.join(dir, name);
   let cost = 0;
@@ -87,6 +89,12 @@ export async function makeVideo(job, log = console.log) {
       ({ script, cost: scriptCost } = await writeScript(job));
     }
     cost += scriptCost;
+    lap("script done");
+    // Titles are a separate Gemini call: run it alongside images/voice/render
+    // instead of serially after the final encode (was pure added wait).
+    const titlesP = generateTitles({ script, topic: job.prompt, language: job.language }).catch(() => null);
+    const whooshP = makeWhoosh(p("whoosh.wav"), transitionFor(options)?.sfx ?? "whoosh");
+    whooshP.catch(() => {}); // awaited before finalVideo; avoid unhandled rejection if an earlier step fails
     const seed = Math.floor(Math.random() * 1e9);
     const spoken = script.scenes.map((s) => s.speech || s.narration);
 
@@ -161,7 +169,7 @@ export async function makeVideo(job, log = console.log) {
         return vc;
       });
       timingP.catch(() => {});
-      const ffmpegSlot = limiter(2);
+      const ffmpegSlot = limiter(config.ffmpegConcurrency);
       const early = [];
       const imageResults = await inBatches(script.scenes, config.imageConcurrency, async (s, i) => {
         const r = await makeImage({ prompt: s.image_prompt, character: script.character, style: job.style, seed, file: p(`img${i}.png`), index: i, shape });
@@ -206,14 +214,14 @@ export async function makeVideo(job, log = console.log) {
         await Promise.all(early);
       }
     }
-    await makeWhoosh(p("whoosh.wav"), transitionFor(options)?.sfx ?? "whoosh");
-
+    lap("images/voice/clips done");
     log("adding captions, music and finishing");
     // Sound-only styles get no word captions unless the user turned them on.
     const captionOptions = noVoice && options.captions !== true ? { ...options, captions: false } : options;
     await writeCaptions({ scenes, language: job.language, watermark: job.watermark, captionStyle: job.caption_style,
       options: captionOptions, title: script.title, file: p("captions.ass"), shape });
     const out = p("final.mp4");
+    await whooshP;
     await finalVideo({
       clips: scenes.map((_, i) => p(`clip${i}.mp4`)), starts: scenes.map((s) => s.start),
       voice: noVoice ? null : p("voice.mp3"), whoosh: p("whoosh.wav"), captions: p("captions.ass"),
@@ -221,7 +229,8 @@ export async function makeVideo(job, log = console.log) {
       look: options.look ?? "auto", style: job.style, progress: options.progress !== false,
       file: out, shape, options, clipAudio,
     });
-    const titles = await generateTitles({ script, topic: job.prompt, language: job.language }).catch(() => null);
+    lap("final render done");
+    const titles = await titlesP;
     return { file: out, dir, cost: Math.round(cost * 10000) / 10000, seconds: t, title: script.title, titles, sources,
       ratio: shape.id, width: shape.width, height: shape.height,
       imageProviders, videoProviders, visualMode: aiVideo || animate ? "ai_video" : "image" };

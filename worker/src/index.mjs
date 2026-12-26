@@ -71,14 +71,22 @@ async function processOne(job) {
     const key = `${job.user_id}/${job.id}.mp4`;
     const data = { publicUrl: await saveVideo(db, key, result.file, log) };
     // Record which image provider made each scene (admin cost view); best effort only.
+    let row, owner;
     try {
-      const { data: row } = await db.from("videos").select("meta").eq("id", job.id).single();
+      [{ data: row }, { data: owner }] = await Promise.all([
+        db.from("videos").select("meta").eq("id", job.id).single(),
+        db.from("profiles").select("email, full_name").eq("id", job.user_id).single(),
+      ]);
       await db.from("videos").update({ meta: { ...(row?.meta ?? {}),
         image_providers: result.imageProviders ?? [], video_providers: result.videoProviders ?? [],
         visual_mode: result.visualMode ?? "image", ratio: result.ratio ?? "9:16",
         titles: result.titles ?? null, sources: result.sources ?? [] } }).eq("id", job.id);
-      // "Your video is ready" email with the download link (needs RESEND_API_KEY + EMAIL_FROM)
-      const { data: owner } = await db.from("profiles").select("email, full_name").eq("id", job.user_id).single();
+    } catch (e) { console.warn(`could not save image providers: ${e.message}`); }
+    const { error } = await db.rpc("finish_video", { p_video: job.id, p_url: data.publicUrl, p_cost: result.cost });
+    if (error) throw error;
+    // "Your video is ready" email AFTER finish_video: the dashboard shows the
+    // video ready without waiting for the email round-trip.
+    try {
       if (owner?.email && !owner.email.endsWith("@storyvo.internal")) {
         const series = !!row?.meta?.series_id;
         const title = String(job.prompt ?? "").slice(0, 90).replace(/[<>&"]/g, "");
@@ -92,9 +100,7 @@ async function processOne(job) {
 <p style="margin:18px 0 0"><a href="https://storyvo.online/dashboard" style="color:#ff6b5a">Open your studio</a> to make the next one.</p>
 <p style="color:#999;font-size:12px;margin-top:24px">Storyvo · AI short videos from one sentence</p></div>` }, log);
       }
-    } catch (e) { console.warn(`could not save image providers: ${e.message}`); }
-    const { error } = await db.rpc("finish_video", { p_video: job.id, p_url: data.publicUrl, p_cost: result.cost });
-    if (error) throw error;
+    } catch (e) { console.warn(`ready email skipped: ${e.message}`); }
     log(`done in ${((Date.now() - t0) / 1000).toFixed(0)}s, ${result.seconds.toFixed(1)}s video, cost $${result.cost}`);
   } catch (e) {
     console.error(`[${job.id.slice(0, 8)}] failed:`, e);
@@ -132,17 +138,19 @@ while (!stopping) {
   // and one user's batch cannot block everyone else.
   if (DRAIN && MAX_VIDEOS > 0 && made >= MAX_VIDEOS) {
     console.log(`batch limit reached (${made} video(s)); a fresh run continues if the queue is still long`);
+    await socialWork();
     break;
   }
   if (DRAIN && CLAIM_CUTOFF_MIN > 0 && Date.now() - startedAt > CLAIM_CUTOFF_MIN * 60e3) {
     console.log(`claim cutoff reached (${CLAIM_CUTOFF_MIN} min, ${made} video(s) made); a fresh run continues if needed`);
+    await socialWork();
     break;
   }
   try {
     const { data, error } = await db.rpc("claim_next_video");
     if (error) throw error;
     const job = Array.isArray(data) ? data[0] : data;
-    if (job?.id) { made++; await processOne(job); socialAt = 0; await socialWork(); }
+    if (job?.id) { made++; await processOne(job); } // social work runs when the queue empties, never between videos
     else if (DRAIN) { await socialWork(); break; }
     else { await socialWork(); await sleep(config.pollSeconds); }
   } catch (e) {

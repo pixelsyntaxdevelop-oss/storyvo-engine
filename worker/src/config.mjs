@@ -39,7 +39,8 @@ export const config = {
   cfImageModel: process.env.CLOUDFLARE_IMAGE_MODEL || "@cf/black-forest-labs/flux-1-schnell",
   // Image size comes from the chosen video shape (worker/src/ratio.mjs).
   cfPricePer1kNeurons: num(process.env.CLOUDFLARE_PRICE_PER_1K_NEURONS, 0.011),
-  imageConcurrency: num(process.env.IMAGE_CONCURRENCY, 2),
+  imageConcurrency: num(process.env.IMAGE_CONCURRENCY, 5), // pictures per video at once (was 2: 8 scenes took 4 rounds, 15 took 8)
+  ffmpegConcurrency: num(process.env.FFMPEG_CONCURRENCY, 4), // scene clips encoded at once (zoompan is single-threaded)
 
   // Azure AI Speech neural voices (voice ids like "azure:en-US-AndrewMultilingualNeural")
   azureSpeechKey: process.env.AZURE_SPEECH_KEY,

@@ -176,6 +176,7 @@ async function askOnce(job, plan) {
   for (const model of scriptModels()) {
     res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: "POST",
+      signal: AbortSignal.timeout(45000),
       headers: { "Content-Type": "application/json", "x-goog-api-key": config.geminiKey },
       body: JSON.stringify({
         contents: [{ role: "user", parts: [{ text: buildPrompt(job, plan) }] }],
@@ -227,7 +228,7 @@ export async function writeScript(job) {
     } catch (e) {
       last = e;
       if (!e.retry || attempt === 4) break;
-      await new Promise((ok) => setTimeout(ok, 4000 * attempt * (0.5 + Math.random()))); // jitter: parallel jobs must not retry in lockstep
+      await new Promise((ok) => setTimeout(ok, 1500 * attempt * (0.5 + Math.random()))); // jitter: parallel jobs must not retry in lockstep
     }
   }
   throw last;
