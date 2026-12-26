@@ -228,14 +228,32 @@ export async function main(argv = process.argv.slice(2), log = console.log) {
       break;
     }
     log(`making ${p.style.id} (${p.style.mode})...`);
-    const result = await makeVideo({
-      id: `showcase-${p.style.id}`, user_id: "showcase",
-      prompt: p.style.examples[0], language: "en", style: p.style.visualStyle ?? p.style.id,
-      duration_sec: opts.seconds, watermark: false, caption_style: p.style.caption ?? "classic",
-      template: p.style.id, voice: "George",
-      options: { ratio: "9:16", mode: p.style.mode, nativeSound: false, music: false,
-        ...(p.style.voiceNone ? { voice: "none" } : {}) },
-    }, log);
+    // Styles that need the user's own upload (video, product photo) are
+    // previewed with a normal story of the same look.
+    const NEEDS_UPLOAD = new Set(["clone-any-video", "podcast-clipping", "shop"]);
+    const special = NEEDS_UPLOAD.has(p.style.id);
+    let result;
+    for (const [n, example] of p.style.examples.slice(0, 3).entries()) {
+      try {
+        result = await makeVideo({
+          id: `showcase-${p.style.id}`, user_id: "showcase",
+          prompt: special ? (p.style.id === "shop" ? "A handmade ceramic coffee mug on a sunny kitchen table, product showcase"
+            : example) : example,
+          language: "en", style: p.style.visualStyle ?? p.style.id,
+          duration_sec: opts.seconds, watermark: false, caption_style: p.style.caption ?? "classic",
+          template: special ? "custom" : p.style.id, voice: "George",
+          // Previews are silent, so no voiceover is needed: "none" skips the
+          // voice service (saves its daily quota) and shows short on-screen lines.
+          options: { ratio: "9:16", mode: special ? "image" : p.style.mode, nativeSound: false, music: false,
+            voice: "none", captions: true },
+        }, log);
+        break;
+      } catch (e) {
+        // one style failing must not lose the others; try the next example
+        log(`FAILED ${p.style.id} (example ${n + 1}): ${String(e.message).slice(0, 200)}`);
+      }
+    }
+    if (!result) continue;
     try {
       const size = await encodeMp4(result.file, p.files[0], opts.seconds + 0.5);
       await encodeWebm(result.file, p.files[1], opts.seconds + 0.5);

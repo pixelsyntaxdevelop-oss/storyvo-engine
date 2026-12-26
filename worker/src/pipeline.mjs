@@ -4,6 +4,19 @@ import path from "node:path";
 import { config } from "./config.mjs";
 import { durationOf } from "./ffmpeg.mjs";
 import { inBatches, makeImage, makeVoice } from "./media.mjs";
+
+// Run at most n jobs at once (keeps FFmpeg from fighting over the CPU).
+function limiter(n) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= n || !queue.length) return;
+    active++;
+    const { fn, ok, bad } = queue.shift();
+    fn().then(ok, bad).finally(() => { active--; next(); });
+  };
+  return (fn) => new Promise((ok, bad) => { queue.push({ fn, ok, bad }); next(); });
+}
 import { finalVideo, makeWhoosh, normalizeClip, pickMusic, sceneClip, transitionFor, writeCaptions } from "./render.mjs";
 import { shapeFor } from "./ratio.mjs";
 import { STYLE_LOOKS, styleMode, voiceNone, writeScript } from "./script.mjs";
@@ -138,14 +151,33 @@ export async function makeVideo(job, log = console.log) {
       // The whole narration is voiced in ONE request (fewer calls = fits
       // free-tier limits), then split across scenes by text length.
       log(`making ${script.scenes.length} images and the voiceover`);
-      const [imageResults, voiceCost] = await Promise.all([
-        inBatches(script.scenes, config.imageConcurrency, (s, i) =>
-          makeImage({ prompt: s.image_prompt, character: script.character, style: job.style, seed, file: p(`img${i}.png`), index: i, shape })),
-        makeVoice({ text: spoken.join("\n\n"), file: p("voice.mp3"), voice: job.voice, language: job.language, options }),
-      ]);
+      // Faster: each scene's moving clip starts as soon as its picture and
+      // the voice timing are ready, instead of waiting for every picture.
+      const voiceP = noVoice ? Promise.resolve(0)
+        : makeVoice({ text: spoken.join("\n\n"), file: p("voice.mp3"), voice: job.voice, language: job.language, options });
+      const timingP = voiceP.then(async (vc) => {
+        // sound-only stories keep the even split made above
+        if (!noVoice) ({ scenes, t } = await timeScenes(script, spoken, p("voice.mp3")));
+        return vc;
+      });
+      timingP.catch(() => {});
+      const ffmpegSlot = limiter(2);
+      const early = [];
+      const imageResults = await inBatches(script.scenes, config.imageConcurrency, async (s, i) => {
+        const r = await makeImage({ prompt: s.image_prompt, character: script.character, style: job.style, seed, file: p(`img${i}.png`), index: i, shape });
+        if (!animate) {
+          // every clip but the last runs a little longer: covered by transition
+          early[i] = timingP.then(() => ffmpegSlot(() => sceneClip({
+            image: p(`img${i}.png`), seconds: scenes[i].seconds + (i < scenes.length - 1 ? config.transition : 0),
+            index: i + seed, file: p(`clip${i}.mp4`), shape, options,
+          })));
+          early[i].catch(() => {});
+        }
+        return r;
+      });
+      const voiceCost = await timingP;
       cost += imageResults.reduce((a, r) => a + r.cost, 0) + voiceCost;
       imageProviders.push(...imageResults.map((r) => r.provider));
-      ({ scenes, t } = await timeScenes(script, spoken, p("voice.mp3")));
 
       log("animating scenes");
       if (animate) {
@@ -171,11 +203,7 @@ export async function makeVideo(job, log = console.log) {
         cost += results.reduce((a, r) => a + r.cost, 0);
         videoProviders.push(...results.map((r) => r.provider));
       } else {
-        // every clip but the last runs a little longer: covered by transition
-        await inBatches(scenes, 2, (s, i) => sceneClip({
-          image: p(`img${i}.png`), seconds: s.seconds + (i < scenes.length - 1 ? config.transition : 0),
-          index: i + seed, file: p(`clip${i}.mp4`), shape, options,
-        }));
+        await Promise.all(early);
       }
     }
     await makeWhoosh(p("whoosh.wav"), transitionFor(options)?.sfx ?? "whoosh");

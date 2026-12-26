@@ -11,7 +11,10 @@ export async function saveVideo(db, key, file, log = console.log) {
       try {
         const res = await fetch(url, {
           method: "PUT",
-          headers: { Authorization: `Bearer ${config.cfApiToken}`, "Content-Type": "video/mp4" },
+          // The key contains the video id and a finished video never changes,
+          // so browsers/CDN may cache it for a year (immutable).
+          headers: { Authorization: `Bearer ${config.cfApiToken}`, "Content-Type": "video/mp4",
+            "Cache-Control": "public, max-age=31536000, immutable" },
           body,
         });
         if (res.ok) return `${config.r2PublicBase.replace(/\/$/, "")}/${key}`;
@@ -23,7 +26,7 @@ export async function saveVideo(db, key, file, log = console.log) {
     }
     log("R2 not available, saving to Supabase instead");
   }
-  const { error } = await db.storage.from("videos").upload(key, body, { contentType: "video/mp4", upsert: true });
+  const { error } = await db.storage.from("videos").upload(key, body, { contentType: "video/mp4", upsert: true, cacheControl: "31536000" });
   if (error) throw error;
   return db.storage.from("videos").getPublicUrl(key).data.publicUrl;
 }

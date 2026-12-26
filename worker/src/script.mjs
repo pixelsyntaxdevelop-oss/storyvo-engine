@@ -127,8 +127,13 @@ Return JSON only:
 }
 
 // Pulls the script out of whatever shape the model answered in ({scenes}, {script:{scenes}}, a bare list...)
-function normalise(raw) {
-  if (Array.isArray(raw)) return { title: "", character: "", scenes: raw };
+export function normalise(raw) {
+  if (Array.isArray(raw)) {
+    // [ {title, character, scenes:[...]} ] - the whole script wrapped in a list
+    const whole = raw.find((x) => x && typeof x === "object" && Array.isArray(x.scenes));
+    if (whole) return normalise(whole);
+    return { title: "", character: "", scenes: raw };
+  }
   if (raw && typeof raw === "object") {
     if (Array.isArray(raw.scenes)) return raw;
     for (const v of Object.values(raw)) {
@@ -137,22 +142,53 @@ function normalise(raw) {
         return { ...raw, scenes: v };
       }
     }
+    // Any other list of objects ("beats", "shots", "clips"...): use the longest one.
+    const lists = Object.values(raw).filter((v) => Array.isArray(v) && v.some((x) => x && typeof x === "object"));
+    if (lists.length) return { ...raw, scenes: lists.sort((a, b) => b.length - a.length)[0] };
   }
   return { scenes: [] };
 }
 
+// The model sometimes names fields differently ("voiceover", "visual",
+// "label"...). Map them so a good answer is never thrown away.
+const pickText = (o, keys) => {
+  for (const k of keys) { const v = o?.[k]; if (typeof v === "string" && v.trim()) return v.trim(); }
+  return "";
+};
+export function fixScene(s, noVoice = false) {
+  if (!s || typeof s !== "object") return null;
+  const shot = pickText(s, ["shot_prompt", "shotPrompt", "shot", "video_prompt", "motion_prompt"]);
+  const image = pickText(s, ["image_prompt", "imagePrompt", "image", "visual", "visual_prompt", "prompt", "scene_description", "description", "scene", "action"]) || shot;
+  let narration = pickText(s, ["narration", "voiceover", "voice_over", "text", "line", "script", "dialogue", "speech", "beat", "on_screen_text"]);
+  if (!narration && noVoice) narration = pickText(s, ["label", "caption", "on_screen_text", "title"]);
+  return { ...s, narration, image_prompt: image, ...(shot ? { shot_prompt: shot } : {}) };
+}
+
+// Each Gemini model has its own free daily quota: when one is used up (429)
+// or busy (5xx), the next model writes the script instead.
+const BACKUP_MODELS = ["gemini-3.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash"];
+export const scriptModels = () => [...new Set([config.geminiModel,
+  ...String(process.env.GEMINI_FALLBACK_MODELS ?? "").split(",").map((s) => s.trim()).filter(Boolean), ...BACKUP_MODELS])];
+
 async function askOnce(job, plan) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${config.geminiModel}:generateContent`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-goog-api-key": config.geminiKey },
-    body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: buildPrompt(job, plan) }] }],
-      generationConfig: { responseMimeType: "application/json", temperature: 1.0, seed: hashString(job.id ?? Math.random()) % 2 ** 31 },
-    }),
-  });
+  let res;
+  let lastErr = "";
+  for (const model of scriptModels()) {
+    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": config.geminiKey },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: buildPrompt(job, plan) }] }],
+        generationConfig: { responseMimeType: "application/json", temperature: 1.0, seed: hashString(job.id ?? Math.random()) % 2 ** 31 },
+      }),
+    });
+    if (res.ok) break;
+    lastErr = `${model} ${res.status}: ${(await res.text()).slice(0, 200)}`;
+    if (![429, 500, 502, 503, 504, 404].includes(res.status)) break;
+    console.warn(`script model ${model} unavailable (${res.status}), trying the next one`);
+  }
   if (!res.ok) {
-    const err = new Error(`Script writer error ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    const err = new Error(`Script writer error ${lastErr}`);
     err.retry = res.status === 429 || res.status >= 500;
     throw err;
   }
@@ -166,8 +202,12 @@ async function askOnce(job, plan) {
   } catch {
     throw Object.assign(new Error("Script writer returned an unreadable answer"), { retry: true });
   }
-  script.scenes = (script.scenes ?? []).filter((s) => s?.narration?.trim() && s?.image_prompt?.trim());
-  if (script.scenes.length === 0) throw Object.assign(new Error("Script has no scenes"), { retry: true });
+  script.scenes = (script.scenes ?? []).map((s) => fixScene(s, voiceNone(job)))
+    .filter((s) => s && (s.narration || voiceNone(job)) && s.image_prompt);
+  if (script.scenes.length === 0) {
+    console.warn(`script had no usable scenes; answer started: ${text.slice(0, 300).replace(/\s+/g, " ")}`);
+    throw Object.assign(new Error("Script has no scenes"), { retry: true });
+  }
   script.title = String(script.title ?? "").trim();
   script.character = String(script.character ?? "");
 

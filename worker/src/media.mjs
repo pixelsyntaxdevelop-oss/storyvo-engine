@@ -128,42 +128,48 @@ async function deepinfraImage(prompt, seed, file, shape) {
     : 0.0005 * (shape.imageWidth / 1024) * (shape.imageHeight / 1024) * steps;
 }
 
-// Cloudflare Workers AI. Default: FLUX.2 [klein] 4B, drawn natively in the chosen
-// shape (768x1344 for 9:16, 1344x768 for 16:9, 1024x1024 for 1:1, 896x1120 for 4:5),
-// sharper and better at following the prompt than FLUX.1 schnell. ~160 neurons an image,
-// so the free 10,000 neurons/day cover about 60 images. FLUX.1 schnell stays as a backup.
+// Cloudflare Workers AI. Default FLUX.1 schnell (~57.6 neurons/image, so the
+// free 10,000 neurons/day cover ~173 images); FLUX.2 [klein] 4B (~160
+// neurons, ~62 images/day) is sharper and follows prompts better, so it is
+// the automatic fallback when schnell fails, and CLOUDFLARE_IMAGE_MODEL can
+// put klein first again. Both draw natively in the chosen shape (768x1344
+// for 9:16, 1344x768 for 16:9, 1024x1024 for 1:1, 896x1120 for 4:5).
+// A daily-neuron-limit error is NOT retried on the other model: both spend
+// from the same free pool, so it hands over to the next provider instead.
 const SCHNELL = "@cf/black-forest-labs/flux-1-schnell";
+const KLEIN = "@cf/black-forest-labs/flux-2-klein-4b";
 async function cloudflareImage(prompt, _seed, file, shape) {
-  const model = config.cfImageModel;
+  const primary = config.cfImageModel;
+  const models = [primary, primary.includes("flux-2") ? SCHNELL : KLEIN];
   const url = (m) => `https://api.cloudflare.com/client/v4/accounts/${config.cfAccountId}/ai/run/${m}`;
   const auth = { Authorization: `Bearer ${config.cfApiToken}` };
   const limitHit = (e) => /4006|neurons|daily|limit/i.test(String(e.message));
-  let b64;
-  try {
-    if (model.includes("flux-2")) {
-      const form = new FormData();
-      form.append("prompt", prompt.slice(0, 2000));
-      form.append("width", String(shape.imageWidth));
-      form.append("height", String(shape.imageHeight));
-      try {
+  let b64, used;
+  for (const model of models) {
+    try {
+      if (model.includes("flux-2")) {
+        const form = new FormData();
+        form.append("prompt", prompt.slice(0, 2000));
+        form.append("width", String(shape.imageWidth));
+        form.append("height", String(shape.imageHeight));
         b64 = (await postForm(url(model), auth, form, "Cloudflare image", 1))?.result?.image;
-      } catch (e) {
-        if (limitHit(e) || /NSFW|8007/i.test(String(e.message))) throw e;
-        console.warn(`${model} failed (${String(e.message).slice(0, 120)}), using FLUX.1 schnell`);
+      } else {
+        const data = await post(url(model), auth, { prompt: prompt.slice(0, 2000), steps: 4, width: shape.imageWidth, height: shape.imageHeight }, "Cloudflare image", 1);
+        b64 = data?.result?.image;
       }
+    } catch (e) {
+      if (limitHit(e)) throw new Error("Today's free image limit is used up. Please try again tomorrow.");
+      if (/NSFW|8007/i.test(String(e.message))) throw e; // safety replace happens in makeImage
+      console.warn(`${model} failed (${String(e.message).slice(0, 120)}), trying ${models[1] === model ? "next provider" : models[1]}`);
+      continue;
     }
-    if (!b64) {
-      const data = await post(url(SCHNELL), auth, { prompt: prompt.slice(0, 2000), steps: 4, width: shape.imageWidth, height: shape.imageHeight }, "Cloudflare image", 1);
-      b64 = data?.result?.image;
-    }
-  } catch (e) {
-    if (limitHit(e)) throw new Error("Today's free image limit is used up. Please try again tomorrow.");
-    throw e;
+    if (b64) { used = model; break; }
   }
   if (!b64) throw new Error("Image service returned no image");
   await writeFile(file, Buffer.from(b64, "base64"));
-  // klein 4B: 6 output tiles x $0.000287 ; schnell: 57.6 neurons
-  return model.includes("flux-2") ? 6 * 0.000287 : (57.6 / 1000) * config.cfPricePer1kNeurons;
+  // Cost of the model that actually drew it. klein 4B: 6 output tiles x
+  // $0.000287; schnell: 57.6 neurons.
+  return used.includes("flux-2") ? 6 * 0.000287 : (57.6 / 1000) * config.cfPricePer1kNeurons;
 }
 
 // Same retries as post(), for models that take a multipart form
@@ -421,6 +427,17 @@ async function falVoice(text, file, voice) {
 const COLORS = ["0x1d3557", "0x6a040f", "0x2d6a4f", "0x3c096c", "0x7f5539", "0x023e8a"];
 
 async function mockImage(file, index, shape) {
+  // MOCK_PHOTOS=<folder of pictures>: use real photos so speed tests are realistic
+  if (process.env.MOCK_PHOTOS) {
+    const { readdirSync } = await import("node:fs");
+    const pics = readdirSync(process.env.MOCK_PHOTOS).filter((f) => /\.(webp|png|jpe?g)$/i.test(f)).sort();
+    if (pics.length) {
+      await run("ffmpeg", ["-y", "-i", `${process.env.MOCK_PHOTOS}/${pics[index % pics.length]}`,
+        "-vf", `scale=${shape.imageWidth}:${shape.imageHeight}:force_original_aspect_ratio=increase,crop=${shape.imageWidth}:${shape.imageHeight}`,
+        "-frames:v", "1", file]);
+      return 0;
+    }
+  }
   const c = COLORS[index % COLORS.length];
   await run("ffmpeg", ["-y", "-f", "lavfi", "-i", `gradients=s=${shape.imageWidth}x${shape.imageHeight}:c0=${c}:c1=0xf4a261:seed=${index + 1}:d=1`,
     "-frames:v", "1", file]);

@@ -1,0 +1,36 @@
+name: Set up the video engine
+description: Node 22 plus FFmpeg and caption fonts, reusing cached .deb packages when the workflow restored them into ~/apt-debs.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: worker/package-lock.json
+    - name: Install FFmpeg and caption fonts (cached .debs when available)
+      shell: bash
+      run: |
+        # The workflow's actions/cache step restores ~/apt-debs from earlier
+        # runs. Copying those .debs into apt's archive means the install
+        # below skips the big downloads (FFmpeg + fonts were 60-120s of
+        # every run); apt still verifies versions against the package lists,
+        # so a stale .deb is simply re-downloaded, never forced.
+        mkdir -p "$HOME/apt-debs"
+        if ls "$HOME"/apt-debs/*.deb >/dev/null 2>&1; then
+          echo "reusing $(ls "$HOME"/apt-debs/*.deb | wc -l) cached .deb packages"
+          sudo cp -n "$HOME"/apt-debs/*.deb /var/cache/apt/archives/ || true
+        fi
+        echo 'set man-db/auto-update false' | sudo debconf-communicate >/dev/null 2>&1 || true
+        sudo rm -f /var/lib/man-db/auto-update
+        sudo apt-get update -qq -o Acquire::Languages=none
+        opt=""
+        for f in fonts-inter fonts-cairo fonts-vazirmatn fonts-baloo-2 fonts-mukta fonts-bebas-neue fonts-poppins; do
+          apt-cache show "$f" >/dev/null 2>&1 && opt="$opt $f"
+        done
+        sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-noto-core fonts-montserrat $opt > /dev/null
+        # Stash the .debs for the cache save at the end of the job (only
+        # saved on a cache miss; parallel jobs racing to save is harmless).
+        cp -n /var/cache/apt/archives/*.deb "$HOME/apt-debs/" 2>/dev/null || true
+        ffmpeg -version | head -1

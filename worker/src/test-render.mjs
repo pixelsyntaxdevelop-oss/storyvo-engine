@@ -1,8 +1,15 @@
-// Makes one test video on this computer, without the database.
-// Test mode (free):   MOCK_APIS=1 node src/test-render.mjs en 30
-// Real APIs (costs ~$0.04): GEMINI_API_KEY=... FAL_KEY=... node src/test-render.mjs en 30 "your topic"
+// Makes one synthetic test video, without the database and without touching
+// the real queue. This is what .github/workflows/render-test.yml runs.
+// Test mode (free, no API quota):  MOCK_APIS=1 node src/test-render.mjs en 15
+// Real APIs cost money/quota, so they need a deliberate opt-in:
+//   ALLOW_REAL_TEST=1 GEMINI_API_KEY=... node src/test-render.mjs en 30
 import { copyFile, rm } from "node:fs/promises";
 import { makeVideo } from "./pipeline.mjs";
+
+if (process.env.MOCK_APIS !== "1" && process.env.ALLOW_REAL_TEST !== "1") {
+  console.error("Refusing to spend API quota on a test render. Set MOCK_APIS=1 (free), or ALLOW_REAL_TEST=1 on purpose.");
+  process.exit(1);
+}
 
 const [language = "en", seconds = "30", prompt = "The lighthouse keeper who saved 40 sailors in the storm of 1898", style = "cinematic", caption_style = "classic", template = "history-facts"] =
   process.argv.slice(2);

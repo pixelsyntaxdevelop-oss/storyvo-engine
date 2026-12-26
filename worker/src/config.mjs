@@ -29,7 +29,14 @@ export const config = {
   cfApiToken: process.env.CLOUDFLARE_API_TOKEN,
   r2Bucket: process.env.R2_BUCKET ?? "storyvo-videos",
   r2PublicBase: process.env.R2_PUBLIC_BASE ?? "https://media.storyvo.online",
-  cfImageModel: process.env.CLOUDFLARE_IMAGE_MODEL || "@cf/black-forest-labs/flux-2-klein-4b",
+  // Default FLUX.1 schnell (~57.6 neurons/image): the free 10,000 neurons/day
+  // cover ~173 images (~21 videos of 8 scenes) instead of ~62 images (~7
+  // videos) with FLUX.2 klein 4B (~160 neurons). Trade-off: schnell is a
+  // little softer and follows detailed prompts less exactly than klein.
+  // Klein stays as the automatic fallback, and setting
+  // CLOUDFLARE_IMAGE_MODEL=@cf/black-forest-labs/flux-2-klein-4b restores
+  // klein-first if quality matters more than the free allowance.
+  cfImageModel: process.env.CLOUDFLARE_IMAGE_MODEL || "@cf/black-forest-labs/flux-1-schnell",
   // Image size comes from the chosen video shape (worker/src/ratio.mjs).
   cfPricePer1kNeurons: num(process.env.CLOUDFLARE_PRICE_PER_1K_NEURONS, 0.011),
   imageConcurrency: num(process.env.IMAGE_CONCURRENCY, 2),

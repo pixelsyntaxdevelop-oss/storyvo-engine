@@ -4,11 +4,33 @@ import { checkConfig, config } from "./config.mjs";
 import { makeVideo } from "./pipeline.mjs";
 import { sendSeriesEmail } from "./series.mjs";
 import { saveVideo } from "./storage.mjs";
+import { postPending, refreshStats } from "./social.mjs";
 
 // The engine: takes the next waiting video from the database, makes it, uploads it.
 //   node src/index.mjs          -> runs forever (a server such as Railway)
 //   node src/index.mjs --drain  -> makes every waiting video, then exits (free GitHub Actions run)
 const DRAIN = process.argv.includes("--drain");
+// One GitHub Actions job makes at most this many videos, then exits and the
+// workflow starts a fresh run if the queue is still long. That keeps every
+// job well inside its 30-minute timeout however long the queue gets, and
+// lets up to 6 jobs share a big queue (see .github/workflows/render.yml).
+// 0 = no limit (a server running the engine forever).
+const MAX_VIDEOS = Number(process.env.MAX_VIDEOS_PER_RUN || 0);
+// Stop CLAIMING new videos after this many minutes (the one in progress
+// still finishes), so a batch of slow videos cannot hit the job timeout
+// mid-render. 0 = no cutoff.
+const CLAIM_CUTOFF_MIN = Number(process.env.CLAIM_CUTOFF_MINUTES || 0);
+// Only one parallel job does the social posting/stats work.
+const SOCIAL = process.env.SOCIAL_WORK !== "0";
+// Mock mode must never touch the real queue: it would claim real users'
+// videos and "finish" them with fake pictures/voice. The render workflow
+// hard-codes MOCK_APIS=0; safe mock testing uses render-test.yml, which has
+// no database secrets at all. ALLOW_MOCK_QUEUE=1 is the deliberate local
+// opt-in and is never set in any workflow.
+if (config.mock && process.env.ALLOW_MOCK_QUEUE !== "1") {
+  console.error("MOCK_APIS=1 refuses to run against the real queue. Use the render-test workflow (synthetic video, no database), or set ALLOW_MOCK_QUEUE=1 locally on purpose.");
+  process.exit(1);
+}
 checkConfig();
 // Safe self-check: says WHAT kind of key/URL was given, never the value itself
 {
@@ -48,11 +70,20 @@ async function processOne(job) {
         image_providers: result.imageProviders ?? [], video_providers: result.videoProviders ?? [],
         visual_mode: result.visualMode ?? "image", ratio: result.ratio ?? "9:16",
         titles: result.titles ?? null, sources: result.sources ?? [] } }).eq("id", job.id);
-      if (row?.meta?.series_id) {
-        const { data: owner } = await db.from("profiles").select("email").eq("id", job.user_id).single();
-        if (owner?.email) await sendSeriesEmail({ to: owner.email,
-          subject: "Your Storyvo series video is ready",
-          text: `Today's series video is ready in your studio: ${data.publicUrl}` }, log);
+      // "Your video is ready" email with the download link (needs RESEND_API_KEY + EMAIL_FROM)
+      const { data: owner } = await db.from("profiles").select("email, full_name").eq("id", job.user_id).single();
+      if (owner?.email && !owner.email.endsWith("@storyvo.internal")) {
+        const series = !!row?.meta?.series_id;
+        const title = String(job.prompt ?? "").slice(0, 90).replace(/[<>&"]/g, "");
+        await sendSeriesEmail({ to: owner.email,
+          subject: series ? "Today's series video is ready" : "Your Storyvo video is ready",
+          text: `Your video "${title}" is ready.\nDownload: ${data.publicUrl}\nStudio: https://storyvo.online/dashboard`,
+          html: `<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:24px;color:#111">
+<p style="font-size:20px;font-weight:800;margin:0 0 4px">Your video is ready 🎬</p>
+<p style="color:#555;margin:0 0 18px">"${title}"</p>
+<a href="${data.publicUrl}" style="display:inline-block;background:#ff8a4a;color:#1b0f07;font-weight:700;padding:12px 20px;border-radius:12px;text-decoration:none">Download MP4</a>
+<p style="margin:18px 0 0"><a href="https://storyvo.online/dashboard" style="color:#ff6b5a">Open your studio</a> to make the next one.</p>
+<p style="color:#999;font-size:12px;margin-top:24px">Storyvo · AI short videos from one sentence</p></div>` }, log);
       }
     } catch (e) { console.warn(`could not save image providers: ${e.message}`); }
     const { error } = await db.rpc("finish_video", { p_video: job.id, p_url: data.publicUrl, p_cost: result.cost });
@@ -75,14 +106,35 @@ try {
   if (sErr) console.warn(`series check skipped: ${sErr.message}`);
   else if (made) console.log(`series: queued ${made} video(s)`);
 } catch (e) { console.warn(`series check skipped: ${e.message}`); }
+// Auto-posting to connected channels, and their views (never stops the engine)
+let socialAt = 0;
+async function socialWork() {
+  if (!SOCIAL) return;
+  if (Date.now() - socialAt < 5 * 60e3) return;
+  socialAt = Date.now();
+  try { await postPending(db); await refreshStats(db); } catch (e) { console.warn(`social skipped: ${e.message}`); }
+}
+const startedAt = Date.now();
+let made = 0;
 while (!stopping) {
+  // Batch limits are checked BEFORE claiming, so a job never holds a video
+  // it cannot finish. claim_next_video is atomic (FOR UPDATE SKIP LOCKED,
+  // oldest created_at first), so parallel jobs can never take the same one.
+  if (DRAIN && MAX_VIDEOS > 0 && made >= MAX_VIDEOS) {
+    console.log(`batch limit reached (${made} video(s)); a fresh run continues if the queue is still long`);
+    break;
+  }
+  if (DRAIN && CLAIM_CUTOFF_MIN > 0 && Date.now() - startedAt > CLAIM_CUTOFF_MIN * 60e3) {
+    console.log(`claim cutoff reached (${CLAIM_CUTOFF_MIN} min, ${made} video(s) made); a fresh run continues if needed`);
+    break;
+  }
   try {
     const { data, error } = await db.rpc("claim_next_video");
     if (error) throw error;
     const job = Array.isArray(data) ? data[0] : data;
-    if (job?.id) await processOne(job);
-    else if (DRAIN) break;
-    else await sleep(config.pollSeconds);
+    if (job?.id) { made++; await processOne(job); socialAt = 0; await socialWork(); }
+    else if (DRAIN) { await socialWork(); break; }
+    else { await socialWork(); await sleep(config.pollSeconds); }
   } catch (e) {
     console.error("engine loop error:", e.message ?? e);
     if (DRAIN) process.exitCode = 1;

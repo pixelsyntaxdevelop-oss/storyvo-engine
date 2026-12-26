@@ -19,25 +19,37 @@ const NO_CAPS = new Set(["ur", "ar", "hi"]); // scripts with no upper case
 // Camera intensity scales every move: calm = half, normal = as before,
 // energetic = 1.6x. With no camera option at all the moves are exactly the
 // original seven, so old videos render the same as before.
-export const CAMERA_INTENSITY = { calm: 0.5, normal: 1, energetic: 1.6 };
+export const CAMERA_INTENSITY = { calm: 0.6, normal: 1, energetic: 1.5 };
 const n = (x) => String(Math.round(x * 1000) / 1000);
+// Every move now travels on two axes (zoom + pan/tilt) with a smooth
+// ease-in-out, and the default strength is higher, so pictures clearly move
+// like a camera shot instead of looking like a still.
+const E = (f) => `(0.5-0.5*cos(PI*on/${f}))`; // eased 0 -> 1 over the scene
+const zc = (z) => `min(${z},1.6)`;
 const MOVES = [
-  (f, k) => `zoompan=z='min(1+${n(0.15 * k)}*on/${f},${n(1 + 0.15 * k)})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'`, // zoom in
-  (f, k) => `zoompan=z='${n(1 + 0.15 * k)}-${n(0.15 * k)}*on/${f}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'`, // zoom out
-  (f, k) => `zoompan=z='${n(1 + 0.12 * k)}':x='(iw-iw/zoom)*on/${f}':y='ih/2-(ih/zoom/2)'`, // pan right
-  (f, k) => `zoompan=z='${n(1 + 0.12 * k)}':x='(iw-iw/zoom)*(1-on/${f})':y='ih/2-(ih/zoom/2)'`, // pan left
-  (f, k) => `zoompan=z='${n(1 + 0.14 * k)}':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/${f})'`, // tilt up
-  (f, k) => `zoompan=z='min(${n(1 + 0.05 * k)}+${n(0.2 * k)}*on/${f},${n(1 + 0.25 * k)})':x='iw/2-(iw/zoom/2)':y='ih/3-(ih/zoom/3)'`, // push in, upper third
-  (f, k) => `zoompan=z='${n(1 + 0.14 * k)}':x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*on/${f}'`, // tilt down
+  // push in, drifting right
+  (f, k) => `zoompan=z='${zc(`1.05+${n(0.24 * k)}*${E(f)}`)}':x='(iw-iw/zoom)*(0.3+0.35*${E(f)})':y='(ih-ih/zoom)*0.45'`,
+  // pull back, drifting left
+  (f, k) => `zoompan=z='${zc(`1.05+${n(0.24 * k)}*(1-${E(f)})`)}':x='(iw-iw/zoom)*(0.7-0.35*${E(f)})':y='(ih-ih/zoom)*0.5'`,
+  // pan right with a slow push
+  (f, k) => `zoompan=z='${zc(`${n(1.14 + 0.06 * k)}+${n(0.06 * k)}*${E(f)}`)}':x='(iw-iw/zoom)*${E(f)}':y='(ih-ih/zoom)*0.5'`,
+  // tilt up, revealing the top
+  (f, k) => `zoompan=z='${zc(`${n(1.12 + 0.08 * k)}+${n(0.08 * k)}*${E(f)}`)}':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*(1-${E(f)})'`,
+  // pan left with a slow push
+  (f, k) => `zoompan=z='${zc(`${n(1.14 + 0.06 * k)}+${n(0.06 * k)}*${E(f)}`)}':x='(iw-iw/zoom)*(1-${E(f)})':y='(ih-ih/zoom)*0.45'`,
+  // push in on the upper third (faces, subjects)
+  (f, k) => `zoompan=z='${zc(`1.04+${n(0.3 * k)}*${E(f)}`)}':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*(0.45-0.2*${E(f)})'`,
+  // diagonal drift, bottom-left to top-right
+  (f, k) => `zoompan=z='${zc(`${n(1.16 + 0.06 * k)}`)}':x='(iw-iw/zoom)*${E(f)}':y='(ih-ih/zoom)*(1-${E(f)})'`,
+  // tilt down with a push
+  (f, k) => `zoompan=z='${zc(`${n(1.1 + 0.08 * k)}+${n(0.1 * k)}*${E(f)}`)}':x='(iw-iw/zoom)*0.5':y='(ih-ih/zoom)*${E(f)}'`,
 ];
-// Extra moves, only in the rotation when the user picked a camera intensity.
+// Extra moves, added when the user picked a camera intensity.
 const NEW_MOVES = [
-  // parallax slow pan: gentle zoom while drifting sideways
-  (f, k) => `zoompan=z='${n(1.06 + 0.06 * k)}+${n(0.05 * k)}*on/${f}':x='(iw-iw/zoom)*(0.25+0.5*on/${f})':y='ih/2-(ih/zoom/2)'`,
-  // subtle handheld shake
-  (f, k) => `zoompan=z='${n(1 + 0.15 * k)}':x='iw/2-(iw/zoom/2)+sin(on/7)*iw*${n(0.004 * k)}':y='ih/2-(ih/zoom/2)+cos(on/9)*ih*${n(0.003 * k)}'`,
+  // handheld push: slow zoom with a gentle sway
+  (f, k) => `zoompan=z='${zc(`1.1+${n(0.15 * k)}*${E(f)}`)}':x='(iw-iw/zoom)*(0.5+0.08*sin(on/11))':y='(ih-ih/zoom)*(0.5+0.06*cos(on/13))'`,
   // zoom pulse around the middle of the scene (emphasis moment)
-  (f, k) => `zoompan=z='${n(1.07 + 0.03 * k)}+${n(0.09 * k)}*exp(-pow(on-${Math.round(f * 0.4)},2)/${Math.max(1, Math.round(2 * (f * 0.09) ** 2))})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'`,
+  (f, k) => `zoompan=z='${zc(`${n(1.07 + 0.03 * k)}+${n(0.12 * k)}*exp(-pow(on-${Math.round(f * 0.4)},2)/${Math.max(1, Math.round(2 * (f * 0.09) ** 2))})`)}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'`,
 ];
 
 export async function sceneClip({ image, seconds, index, file, shape, options = {} }) {
