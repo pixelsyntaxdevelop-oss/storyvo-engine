@@ -1,10 +1,10 @@
 import { readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { createClient } from "@supabase/supabase-js";
 import { checkConfig, config } from "./config.mjs";
 import { makeVideo } from "./pipeline.mjs";
-import { setQuotaDb } from "./media.mjs";
 import { sendSeriesEmail } from "./series.mjs";
-import { saveVideo } from "./storage.mjs";
+import { savePreview, saveVideo } from "./storage.mjs";
 import { postPending, refreshStats } from "./social.mjs";
 
 // The engine: takes the next waiting video from the database, makes it, uploads it.
@@ -50,11 +50,6 @@ checkConfig();
   console.log(`key check: ${kind}, length ${k.length}${k !== (config.supabaseKey || "") ? ", had extra spaces" : ""}; database host: ${host}`);
 }
 const db = createClient(config.supabaseUrl, config.supabaseKey, { auth: { persistSession: false } });
-// Shared daily free-quota reservation (migration 025, fail-soft until
-// applied): parallel jobs reserve Cloudflare neurons / Gemini voice calls
-// atomically, so a used-up free pool sends them straight to the fallback
-// provider instead of a 429 retry storm. See media.mjs reserveQuota().
-setQuotaDb(db);
 const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
 let stopping = false;
 process.on("SIGTERM", () => (stopping = true)); // finish the current video, then stop
@@ -107,8 +102,30 @@ async function processOne(job) {
   const log = (s) => console.log(`[${job.id.slice(0, 8)}] ${s}`);
   log(`start: ${job.duration_sec}s ${job.language} ${job.style} (try ${job.attempts})`);
   let result;
+  // Live progress -> videos.meta.progress (+ first-picture preview_url),
+  // written fire-and-forget and throttled, so the dashboard moves within
+  // seconds and the render never waits on a progress write.
+  const metaBase = { ...(job.meta ?? {}) };
+  let progressChain = Promise.resolve();
+  let lastProgressAt = 0;
+  const onProgress = ({ previewFile, ...prog }) => {
+    const now = Date.now();
+    if (!previewFile && now - lastProgressAt < 1500 && prog.pct < 94) return;
+    lastProgressAt = now;
+    progressChain = progressChain.then(async () => {
+      if (previewFile && !metaBase.preview_url) {
+        try { metaBase.preview_url = await savePreview(db, `${job.user_id}/previews/${job.id}.img`, previewFile, log); }
+        catch (e) { console.warn(`preview skipped: ${e.message}`); }
+      }
+      const { error } = await db.from("videos").update({
+        meta: { ...metaBase, progress: { ...prog, updated_at: new Date().toISOString() } },
+      }).eq("id", job.id);
+      if (error) console.warn(`progress not saved: ${error.message}`);
+    }).catch(() => {});
+  };
+  onProgress({ stage: "start", pct: 3, label: "Starting your video" });
   try {
-    result = await makeVideo(job, log);
+    result = await makeVideo(job, log, onProgress);
     const key = `${job.user_id}/${job.id}.mp4`;
     const data = { publicUrl: await saveVideo(db, key, result.file, log) };
     // Record which image provider made each scene (admin cost view); best effort only.
@@ -118,7 +135,9 @@ async function processOne(job) {
         db.from("videos").select("meta").eq("id", job.id).single(),
         db.from("profiles").select("email, full_name").eq("id", job.user_id).single(),
       ]);
-      await db.from("videos").update({ meta: { ...(row?.meta ?? {}),
+      await progressChain.catch(() => {});
+      await db.from("videos").update({ meta: { ...(row?.meta ?? {}), ...metaBase,
+        progress: { stage: "done", pct: 100, label: "Ready", updated_at: new Date().toISOString() },
         image_providers: result.imageProviders ?? [], video_providers: result.videoProviders ?? [],
         visual_mode: result.visualMode ?? "image", ratio: result.ratio ?? "9:16",
         titles: result.titles ?? null, sources: result.sources ?? [] } }).eq("id", job.id);
@@ -176,36 +195,74 @@ async function socialWork() {
 }
 const startedAt = Date.now();
 let made = 0;
-if (DRAIN && START_JITTER_SECONDS > 0) await sleep(START_JITTER_SECONDS);
-while (!stopping) {
-  // Batch limits are checked BEFORE claiming, so a job never holds a video
-  // it cannot finish. claim_next_video is atomic (FOR UPDATE SKIP LOCKED)
-  // and fair (migration 023 round-robin by user; migration 024 adds the
-  // paid priority lane, a 10-minute anti-starvation promotion for free
-  // videos, and per-user concurrency caps), so parallel jobs can never
-  // take the same one and one user's batch cannot block everyone else.
-  if (DRAIN && MAX_VIDEOS > 0 && made >= MAX_VIDEOS) {
-    console.log(`batch limit reached (${made} video(s)); a fresh run continues if the queue is still long`);
-    await socialWork();
-    break;
-  }
-  if (DRAIN && CLAIM_CUTOFF_MIN > 0 && Date.now() - startedAt > CLAIM_CUTOFF_MIN * 60e3) {
-    console.log(`claim cutoff reached (${CLAIM_CUTOFF_MIN} min, ${made} video(s) made); a fresh run continues if needed`);
-    await socialWork();
-    break;
-  }
-  try {
-    const { data, error } = await db.rpc("claim_next_video");
-    if (error) throw error;
-    const job = Array.isArray(data) ? data[0] : data;
-    if (job?.id) { made++; await processOne(job); } // social work runs when the queue empties, never between videos
-    else if (DRAIN) { await socialWork(); break; }
-    else { await socialWork(); await sleep(config.pollSeconds); }
-  } catch (e) {
-    console.error("engine loop error:", e.message ?? e);
-    if (DRAIN) process.exitCode = 1;
-    if (DRAIN) break;
-    await sleep(10);
+
+// ---- Warm-worker mode (no --drain): an always-on process (small VPS /
+// Fly / Railway / Cloudflare Container) with ffmpeg+fonts already
+// installed, so a new video starts in ~1s instead of paying the GitHub
+// Actions cold setup (runner boot + checkout + apt + npm, 20-80s).
+// The website can POST /wake (ENGINE_WAKE_URL) to interrupt the idle
+// poll instantly; polling stays as the fallback if a wake is missed.
+// WORKER_CONCURRENCY videos render at once in this one process: most of
+// a render is waiting on script/image/voice APIs, so 2 slots on a
+// 2-vCPU box means the second user does not wait for the first video.
+// Drain mode (GitHub Actions) keeps exactly 1 slot per job, as before.
+const CONCURRENCY = DRAIN ? 1 : Math.max(1, Number(process.env.WORKER_CONCURRENCY || 2));
+let wakeResolve = null;
+const wake = () => { wakeResolve?.(); wakeResolve = null; };
+const sleepWakeable = (s) => Promise.race([
+  sleep(s),
+  new Promise((r) => { wakeResolve = r; }),
+]);
+if (!DRAIN) {
+  const port = Number(process.env.PORT || 8080);
+  const secret = process.env.ENGINE_WAKE_SECRET || "";
+  createServer((req, res) => {
+    if (req.url === "/healthz") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ ok: true, made, uptime_s: Math.round((Date.now() - startedAt) / 1000) }));
+    }
+    if (req.url === "/wake" && req.method === "POST") {
+      if (secret && req.headers["x-engine-wake-secret"] !== secret) {
+        res.writeHead(401); return res.end("no");
+      }
+      wake();
+      res.writeHead(202); return res.end("waking");
+    }
+    res.writeHead(404); res.end("not found");
+  }).listen(port, () => console.log(`warm worker listening on :${port} (/healthz, POST /wake), ${CONCURRENCY} render slot(s)`));
+}
+
+async function slotLoop(slot) {
+  if (DRAIN && START_JITTER_SECONDS > 0) await sleep(START_JITTER_SECONDS);
+  while (!stopping) {
+    // Batch limits are checked BEFORE claiming, so a job never holds a video
+    // it cannot finish. claim_next_video is atomic (FOR UPDATE SKIP LOCKED)
+    // and fair (migration 023 round-robin by user; 024 paid priority lane +
+    // per-user concurrency caps; 025 first-video fast lane), so parallel
+    // slots/jobs can never take the same video.
+    if (DRAIN && MAX_VIDEOS > 0 && made >= MAX_VIDEOS) {
+      console.log(`batch limit reached (${made} video(s)); a fresh run continues if the queue is still long`);
+      await socialWork();
+      break;
+    }
+    if (DRAIN && CLAIM_CUTOFF_MIN > 0 && Date.now() - startedAt > CLAIM_CUTOFF_MIN * 60e3) {
+      console.log(`claim cutoff reached (${CLAIM_CUTOFF_MIN} min, ${made} video(s) made); a fresh run continues if needed`);
+      await socialWork();
+      break;
+    }
+    try {
+      const { data, error } = await db.rpc("claim_next_video");
+      if (error) throw error;
+      const job = Array.isArray(data) ? data[0] : data;
+      if (job?.id) { made++; await processOne(job); } // social work runs when the queue empties, never between videos
+      else if (DRAIN) { await socialWork(); break; }
+      else { if (slot === 0) await socialWork(); await sleepWakeable(config.pollSeconds); }
+    } catch (e) {
+      console.error("engine loop error:", e.message ?? e);
+      if (DRAIN) { process.exitCode = 1; break; }
+      await sleepWakeable(10);
+    }
   }
 }
+await Promise.all(Array.from({ length: CONCURRENCY }, (_, i) => slotLoop(i)));
 console.log("engine stopped");

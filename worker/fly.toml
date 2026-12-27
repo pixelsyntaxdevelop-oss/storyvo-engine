@@ -1,0 +1,31 @@
+# Fly.io warm worker (prepared, NOT deployed -- needs Ahmed's approval
+# and a Fly account/card; no free tier for new orgs since Oct 2024).
+# One always-on shared-cpu-2x / 2GB machine was ~$13.39/mo always-on in
+# Fly's cheapest regions (checked Dec 2026); shared-cpu-1x/512MB ~$3.69/mo
+# renders 1 video at a time comfortably, 2 with WORKER_CONCURRENCY=2 and
+# slower ffmpeg. min_machines_running=1 is the whole point: zero cold
+# start. Extra machines can autostop/autostart for bursts.
+# Deploy from repo root: fly launch --config worker/fly.toml --dockerfile worker/Dockerfile
+# Secrets: fly secrets set SUPABASE_URL=... (etc.) -- never in this file.
+app = "storyvo-engine"
+primary_region = "fra"
+
+[build]
+  dockerfile = "worker/Dockerfile"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+    path = "/healthz"
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "2gb"

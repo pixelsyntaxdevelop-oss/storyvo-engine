@@ -580,7 +580,7 @@ export async function finalVideo({ clips, starts, voice, whoosh, captions, music
     : `${parts[0]}anull[a]`);
 
   args.push("-filter_complex", f.join(";"), "-map", "[v]", "-map", "[a]",
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-r", String(config.fps),
+    "-c:v", "libx264", "-preset", config.finalPreset || "veryfast", "-crf", "21", "-r", String(config.fps),
     // Storage takes files up to 50 MB: cap the bitrate so even grain/rain overlays and 5-minute videos fit
     "-maxrate", `${maxVideoKbps(seconds)}k`, "-bufsize", `${maxVideoKbps(seconds) * 2}k`,
     "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", "-t", T, file);

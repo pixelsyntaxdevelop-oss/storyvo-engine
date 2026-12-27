@@ -38,7 +38,14 @@ const TAIL = 0.6; // seconds of quiet after the last word
 
 // prompt -> script -> pictures or AI video shots + voice -> captions + music -> one MP4
 // Returns the finished file and the API cost in dollars (at paid prices, even when a free tier was used).
-export async function makeVideo(job, log = console.log) {
+export async function makeVideo(job, log = console.log, onProgress = null) {
+  // Live progress for the dashboard (meta.progress): the user sees the
+  // script/pictures/voice stages move within seconds instead of staring
+  // at a bare "Making..." for the whole render. Best effort only -- a
+  // progress write must never slow or fail the video itself.
+  const progress = (stage, pct, label, extra = {}) => {
+    try { onProgress?.({ stage, pct, label, ...extra }); } catch {}
+  };
   const t0 = Date.now();
   const lap = (what) => log(`[time] ${what}: ${((Date.now() - t0) / 1000).toFixed(1)}s elapsed`);
   const dir = await mkdtemp(path.join(tmpdir(), "storyvo-"));
@@ -80,6 +87,7 @@ export async function makeVideo(job, log = console.log) {
         visualMode: "ai_video", usage };
     }
     log("writing script");
+    progress("script", 8, "Writing your script");
     let script, scriptCost = 0;
     if (job.draft?.scenes?.length) {
       // Reviewed script from the setup page: use exactly what user approved.
@@ -105,6 +113,7 @@ export async function makeVideo(job, log = console.log) {
     cost += scriptCost;
     usage.scenes = script.scenes.length;
     lap("script done");
+    progress("script", 20, "Script ready — making pictures and voice", { scenes: script.scenes.length, title: script.title || undefined });
     // Titles are a separate Gemini call: run it alongside images/voice/render
     // instead of serially after the final encode (was pure added wait).
     const titlesP = generateTitles({ script, topic: job.prompt, language: job.language }).catch(() => null);
@@ -139,6 +148,7 @@ export async function makeVideo(job, log = console.log) {
     if (aiVideo) {
       log(`making ${scenes.length} AI video shots`);
       const nativeSound = options.nativeSound !== false;
+      let shotsDone = 0;
       const results = await inBatches(scenes, config.videoConcurrency, async (s, i) => {
         const seconds = s.seconds + (i < scenes.length - 1 ? config.transition : 0);
         const shotPrompt = [
@@ -167,6 +177,7 @@ export async function makeVideo(job, log = console.log) {
             style: job.style, seed, file: p(`img${i}.png`), index: i, shape });
           await sceneClip({ image: p(`img${i}.png`), seconds, index: i + seed,
             file: p(`clip${i}.mp4`), shape, options });
+          progress("clips", 25 + Math.round((++shotsDone / scenes.length) * 50), `Making scene ${shotsDone} of ${scenes.length}`);
           return { cost: img.cost, provider: "still-fallback" };
         }
       });
@@ -190,8 +201,15 @@ export async function makeVideo(job, log = console.log) {
       timingP.catch(() => {});
       const ffmpegSlot = limiter(config.ffmpegConcurrency);
       const early = [];
+      let imagesDone = 0;
       const imageResults = await inBatches(script.scenes, config.imageConcurrency, async (s, i) => {
         const r = await makeImage({ prompt: s.image_prompt, character: script.character, style: job.style, seed, file: p(`img${i}.png`), index: i, shape });
+        imagesDone++;
+        // First finished picture doubles as the dashboard preview, so the
+        // user sees real artwork from their video well before it is ready.
+        progress("images", 20 + Math.round((imagesDone / script.scenes.length) * 45),
+          `Making pictures ${imagesDone} of ${script.scenes.length}`,
+          imagesDone === 1 ? { previewFile: p(`img${i}.png`) } : {});
         if (!animate) {
           // every clip but the last runs a little longer: covered by transition
           early[i] = timingP.then(() => ffmpegSlot(() => sceneClip({
@@ -238,6 +256,7 @@ export async function makeVideo(job, log = console.log) {
       }
     }
     lap("images/voice/clips done");
+    progress("render", 78, "Pictures and voice ready — putting it together");
     log("adding captions, music and finishing");
     // Sound-only styles get no word captions unless the user turned them on.
     const captionOptions = noVoice && options.captions !== true ? { ...options, captions: false } : options;
@@ -253,6 +272,7 @@ export async function makeVideo(job, log = console.log) {
       file: out, shape, options, clipAudio,
     });
     lap("final render done");
+    progress("upload", 94, "Almost done — finishing your video");
     const titles = await titlesP;
     usage.render_seconds = Math.round((Date.now() - t0) / 100) / 10;
     usage.image_providers = imageProviders;
