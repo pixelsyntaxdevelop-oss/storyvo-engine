@@ -10,6 +10,72 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // and trip the provider limit again. Randomising 0.5x-1.5x spreads them.
 const backoff = (baseMs, attempt) => sleep(baseMs * attempt * (0.5 + Math.random()));
 
+// Providers that are busy sometimes say exactly how long to wait
+// (Retry-After: seconds or an HTTP date). Honour it (capped, plus jitter)
+// instead of guessing: guessing shorter just earns another 429, and with
+// many parallel renders those extra 429s are the retry storm.
+function retryAfterMs(res) {
+  const h = res?.headers?.get?.("retry-after");
+  if (!h) return 0;
+  const secs = Number(h);
+  const ms = Number.isFinite(secs) ? secs * 1000 : Date.parse(h) - Date.now();
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, 20000) : 0;
+}
+const waitBeforeRetry = async (res, baseMs, attempt) => {
+  const ra = retryAfterMs(res);
+  if (ra) await sleep(ra + Math.random() * 1000);
+  else await backoff(baseMs, attempt);
+};
+
+// Circuit breaker, per provider, per engine process. After a few
+// consecutive busy/limit answers the provider is skipped for a jittered
+// cooldown and the fallback chain takes over immediately, so the remaining
+// scenes of this video do not each pay a slow 429 first. (Cross-job
+// protection is the quota reservation below; each GitHub job is its own
+// process, so this breaker alone cannot see other jobs.)
+const breakers = new Map();
+export function breakerOpen(name) {
+  const b = breakers.get(name);
+  return Boolean(b && b.openUntil > Date.now());
+}
+export function breakerSuccess(name) { breakers.delete(name); }
+export function breakerFailure(name, e) {
+  if (!(e?.status === 429 || e?.status >= 500 || /limit|neurons|daily|quota/i.test(String(e?.message)))) return;
+  const b = breakers.get(name) ?? { fails: 0, openUntil: 0 };
+  b.fails += 1;
+  if (b.fails >= Math.max(1, config.breakerThreshold)) {
+    b.openUntil = Date.now() + config.breakerCooldownSec * 1000 * (0.5 + Math.random());
+    console.warn(`Provider ${name} circuit open for ~${config.breakerCooldownSec}s after ${b.fails} busy/limit answers; using fallback`);
+  }
+  breakers.set(name, b);
+}
+
+// Daily free-quota reservation (migration 025): before spending free
+// Cloudflare neurons or a free Gemini voice call, atomically reserve it in
+// the database, shared across ALL parallel jobs. When the day's free pool
+// is reserved out, the caller skips straight to the paid/next provider
+// instead of 100 jobs discovering the limit through 429s. Fail-soft by
+// design: no database handle (tests/showcase), reservation switched off,
+// or migration 025 not applied yet all mean "behave exactly as before".
+let quotaDb = null;
+let quotaUnavailable = false;
+export function setQuotaDb(db) { quotaDb = db; }
+export async function reserveQuota(kind, amount, limit) {
+  if (!config.quotaReservation || !quotaDb || quotaUnavailable || !(limit > 0)) return true;
+  try {
+    const { data, error } = await quotaDb.rpc("reserve_provider_quota",
+      { p_kind: kind, p_amount: amount, p_limit: limit });
+    if (error) throw error;
+    return data !== false; // true = reserved, false = day's free pool is full
+  } catch (e) {
+    quotaUnavailable = true; // e.g. migration 025 not applied: stop asking
+    console.warn(`quota reservation unavailable, continuing without it (${String(e?.message ?? e).slice(0, 120)})`);
+    return true;
+  }
+}
+const quotaFull = (what) => Object.assign(
+  new Error(`Today's free ${what} quota is fully reserved; using the next provider`), { status: 429 });
+
 // A hung request must never stall a video: every call has a deadline, and a
 // timeout is marked 503 so image/voice fallbacks hand over to the next provider.
 async function timedFetch(url, opts, timeoutMs, name) {
@@ -31,7 +97,7 @@ async function post(url, headers, body, name, tries = 4, timeoutMs = 90000) {
     if (res.ok) return res.json();
     const text = (await res.text()).slice(0, 400);
     if ((res.status === 429 || res.status >= 500) && attempt < tries) {
-      await backoff(res.status === 429 ? 3000 : 1500, attempt);
+      await waitBeforeRetry(res, res.status === 429 ? 3000 : 1500, attempt);
       continue;
     }
     const err = new Error(`${name} error ${res.status}: ${text}`);
@@ -87,10 +153,19 @@ export async function tryProviders(order, make, ready = providerReady) {
   const errors = [];
   for (const name of order) {
     if (!ready(name)) { errors.push(`${name}: no key set`); continue; }
+    if (breakerOpen(name)) { errors.push(`${name}: circuit open (busy/limit cooldown)`); continue; }
     try {
+      // Reserve free neurons before spending them (schnell ~58/image,
+      // klein ~160). Full = skip Cloudflare instantly; DeepInfra/fal next.
+      if (name === "cloudflare" &&
+          !(await reserveQuota("cf_neurons", config.cfImageModel.includes("flux-2") ? 160 : 58, config.cfNeuronDailyLimit))) {
+        throw quotaFull("image");
+      }
       const cost = await make(name);
+      breakerSuccess(name);
       return { cost, provider: name };
     } catch (e) {
+      breakerFailure(name, e);
       if (!fallbackable(e)) throw e;
       errors.push(`${name}: ${String(e.message).slice(0, 160)}`);
       console.warn(`Image provider ${name} unavailable, trying next (${String(e.message).slice(0, 100)})`);
@@ -197,7 +272,7 @@ async function postForm(url, headers, form, name, tries = 4, timeoutMs = 60000) 
     if (res.ok) return res.json();
     const text = (await res.text()).slice(0, 400);
     if ((res.status === 429 || res.status >= 500) && attempt < tries) {
-      await backoff(res.status === 429 ? 3000 : 1500, attempt);
+      await waitBeforeRetry(res, res.status === 429 ? 3000 : 1500, attempt);
       continue;
     }
     const err = new Error(`${name} error ${res.status}: ${text}`);
@@ -242,13 +317,31 @@ export function parseVoiceId(voice) {
   return { provider: "gemini", id: GEMINI_VOICES[config.ttsVoice] ?? "Charon", legacy: config.ttsVoice };
 }
 
+// Azure stand-ins for the Gemini narrator names, used when Azure is the
+// fallback (or TTS_PROVIDER=azure) and the user picked a Gemini voice.
+// Multilingual voices also read other languages, so this fallback is not
+// limited to English/Spanish like Aura-2. AZURE_FALLBACK_VOICE overrides.
+const AZURE_VOICES = {
+  George: "en-US-AndrewMultilingualNeural", Brian: "en-US-BrianMultilingualNeural",
+  Aria: "en-US-AriaNeural", Sarah: "en-US-JennyNeural",
+  Roger: "en-US-GuyNeural", Laura: "en-US-EmmaMultilingualNeural",
+};
+export function azureFallbackVoiceId(legacy) {
+  if (config.azureFallbackVoice) return config.azureFallbackVoice;
+  return AZURE_VOICES[legacy] ?? (AURA_ES_MALE.has(legacy)
+    ? "en-US-AndrewMultilingualNeural" : "en-US-EmmaMultilingualNeural");
+}
+
 // Returns { cost, provider, chars, calls } for the voiceover (cost in
 // dollars at paid prices; chars/calls are the real usage, for the admin
 // cost view). Fallback chain, so one provider failing never kills the
-// video: configured provider (fal/Aura) -> chosen voice's provider
-// (Azure/Gemini) -> Gemini -> Aura-2 (English/Spanish) -> clear error.
-// Every step already retries busy (429/5xx) answers with jittered
-// backoff inside post()/the provider functions.
+// video: configured provider (fal/Aura/Azure) -> chosen voice's provider
+// (Azure/Gemini) -> Gemini (free quota reserved first) -> Azure (only
+// when AZURE_SPEECH_KEY/REGION are set; skipped silently without them,
+// so the adapter is ready the day Ahmed adds a key) -> Aura-2
+// (English/Spanish) -> clear error. Every step retries busy (429/5xx)
+// answers with jittered, Retry-After-aware backoff, and the circuit
+// breaker stops repeat calls to a provider that is already known busy.
 export async function makeVoice({ text, file, voice, language = "en", options = {} }) {
   const chars = String(text).length;
   if (config.mock) return { cost: await mockVoice(text, file), provider: "mock", chars, calls: 1 };
@@ -257,9 +350,16 @@ export async function makeVoice({ text, file, voice, language = "en", options = 
   const lang = String(language).slice(0, 2);
   const errors = [];
   const attempt = async (provider, calls, fn) => {
+    if (breakerOpen(provider)) {
+      errors.push(`${provider}: circuit open (busy/limit cooldown)`);
+      return null;
+    }
     try {
-      return { cost: await fn(), provider, chars, calls };
+      const cost = await fn();
+      breakerSuccess(provider);
+      return { cost, provider, chars, calls };
     } catch (e) {
+      breakerFailure(provider, e);
       errors.push(`${provider}: ${e.message}`);
       console.warn(`${provider} voice unavailable, trying next (${String(e.message).slice(0, 120)})`);
       return null;
@@ -271,13 +371,26 @@ export async function makeVoice({ text, file, voice, language = "en", options = 
   } else if (config.ttsProvider === "aura" && chosen.provider !== "azure") {
     const auraLang = lang === "es" ? "es" : "en";
     r = await attempt("aura", splitText(text, 1800).length, () => auraVoice(text, file, legacy, auraLang));
+  } else if (config.ttsProvider === "azure" && chosen.provider !== "azure" &&
+             config.azureSpeechKey && config.azureSpeechRegion) {
+    r = await attempt("azure", splitText(text, 1200).length,
+      () => azureVoice(text, file, azureFallbackVoiceId(legacy), options));
   }
   if (!r && chosen.provider === "azure") {
     r = await attempt("azure", splitText(text, 1200).length, () => azureVoice(text, file, chosen.id, options));
   }
-  if (!r) {
-    r = await attempt("gemini", 1,
-      () => geminiVoice(text, file, chosen.provider === "gemini" ? chosen.id : GEMINI_VOICES[legacy], true));
+  if (!r && config.geminiKey) {
+    // Reserve one of the day's free Gemini voice calls first; when they
+    // are all reserved, go straight to Azure/Aura instead of a 429.
+    r = await attempt("gemini", 1, async () => {
+      if (!(await reserveQuota("gemini_voice", 1, config.geminiVoiceDailyLimit))) throw quotaFull("voice");
+      return geminiVoice(text, file, chosen.provider === "gemini" ? chosen.id : GEMINI_VOICES[legacy], true);
+    });
+  }
+  if (!r && chosen.provider !== "azure" && config.ttsProvider !== "azure" &&
+      config.azureSpeechKey && config.azureSpeechRegion) {
+    r = await attempt("azure", splitText(text, 1200).length,
+      () => azureVoice(text, file, azureFallbackVoiceId(legacy), options));
   }
   if (!r && (lang === "en" || lang === "es") && config.cfAccountId && config.cfApiToken) {
     r = await attempt("aura", splitText(text, 1800).length, () => auraVoice(text, file, legacy, lang));
@@ -356,7 +469,7 @@ async function azureVoice(text, file, voiceId, options = {}) {
         }, 60000, "Azure voice");
         if (res.ok) { audio = Buffer.from(await res.arrayBuffer()); break; }
         const msg = (await res.text()).slice(0, 300);
-        if ((res.status === 429 || res.status >= 500) && attempt < 3) { await backoff(2000, attempt); continue; }
+        if ((res.status === 429 || res.status >= 500) && attempt < 3) { await waitBeforeRetry(res, 2000, attempt); continue; }
         const err = new Error(`Azure voice error ${res.status}: ${msg}`);
         err.status = res.status;
         throw err;
@@ -407,8 +520,10 @@ async function auraVoice(text, file, voice, lang) {
         break;
       }
       const msg = (await res.text()).slice(0, 300);
-      if ((res.status === 429 || res.status >= 500) && attempt < 3) { await backoff(2000, attempt); continue; }
-      throw new Error(`Backup voice error ${res.status}: ${msg}`);
+      if ((res.status === 429 || res.status >= 500) && attempt < 3) { await waitBeforeRetry(res, 2000, attempt); continue; }
+      const err = new Error(`Backup voice error ${res.status}: ${msg}`);
+      err.status = res.status;
+      throw err;
     }
     const f = `${file}.part${i}.mp3`;
     await writeFile(f, audio);
@@ -428,7 +543,7 @@ async function geminiVoice(text, file, voice, raw = false) {
       responseModalities: ["AUDIO"],
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: raw ? voice : GEMINI_VOICES[voice] ?? "Charon" } } },
     },
-  }, "Gemini voice");
+  }, "Gemini voice", 2); // 2 tries only: a used-up free quota must hand over to Azure/Aura fast, not retry-storm
   const part = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
   if (!part) throw new Error("Voice service returned no audio");
   const rate = Number(/rate=(\d+)/.exec(part.inlineData.mimeType ?? "")?.[1] ?? 24000);
