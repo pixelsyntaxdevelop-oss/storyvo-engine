@@ -50,13 +50,13 @@ export function breakerFailure(name, e) {
   breakers.set(name, b);
 }
 
-// Daily free-quota reservation (migration 025): before spending free
+// Daily free-quota reservation (migration 026): before spending free
 // Cloudflare neurons or a free Gemini voice call, atomically reserve it in
 // the database, shared across ALL parallel jobs. When the day's free pool
 // is reserved out, the caller skips straight to the paid/next provider
 // instead of 100 jobs discovering the limit through 429s. Fail-soft by
 // design: no database handle (tests/showcase), reservation switched off,
-// or migration 025 not applied yet all mean "behave exactly as before".
+// or migration 026 not applied yet all mean "behave exactly as before".
 let quotaDb = null;
 let quotaUnavailable = false;
 export function setQuotaDb(db) { quotaDb = db; }
@@ -68,7 +68,7 @@ export async function reserveQuota(kind, amount, limit) {
     if (error) throw error;
     return data !== false; // true = reserved, false = day's free pool is full
   } catch (e) {
-    quotaUnavailable = true; // e.g. migration 025 not applied: stop asking
+    quotaUnavailable = true; // e.g. migration 026 not applied: stop asking
     console.warn(`quota reservation unavailable, continuing without it (${String(e?.message ?? e).slice(0, 120)})`);
     return true;
   }

@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { createClient } from "@supabase/supabase-js";
 import { checkConfig, config } from "./config.mjs";
 import { makeVideo } from "./pipeline.mjs";
+import { setQuotaDb } from "./media.mjs";
 import { sendSeriesEmail } from "./series.mjs";
 import { savePreview, saveVideo } from "./storage.mjs";
 import { postPending, refreshStats } from "./social.mjs";
@@ -50,6 +51,11 @@ checkConfig();
   console.log(`key check: ${kind}, length ${k.length}${k !== (config.supabaseKey || "") ? ", had extra spaces" : ""}; database host: ${host}`);
 }
 const db = createClient(config.supabaseUrl, config.supabaseKey, { auth: { persistSession: false } });
+// Shared daily free-quota reservation (migration 026, fail-soft until
+// applied): parallel jobs reserve Cloudflare neurons / Gemini voice calls
+// atomically, so a used-up free pool sends them straight to the fallback
+// provider instead of a 429 retry storm. See media.mjs reserveQuota().
+setQuotaDb(db);
 const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
 let stopping = false;
 process.on("SIGTERM", () => (stopping = true)); // finish the current video, then stop

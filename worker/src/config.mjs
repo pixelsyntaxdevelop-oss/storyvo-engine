@@ -16,7 +16,12 @@ export const config = {
   geminiInputPerM: num(process.env.GEMINI_INPUT_PER_M, 0.3), // $ per million input tokens
   geminiOutputPerM: num(process.env.GEMINI_OUTPUT_PER_M, 2.5), // $ per million output tokens
 
-  // Voice: "gemini" (free tier, same key) or "fal" (ElevenLabs, paid)
+  // Voice primary: "gemini" (free tier, same key), "azure" (paid, needs
+  // AZURE_SPEECH_KEY/REGION), "fal" (ElevenLabs, paid) or "aura" (Cloudflare).
+  // Whatever the primary, the fallback chain in media.mjs still runs:
+  // primary -> chosen voice's provider -> Gemini -> Azure (if key set) ->
+  // Aura-2 (English/Spanish). Azure without a key is skipped silently, so
+  // adding the key later needs no code change.
   ttsProvider: process.env.TTS_PROVIDER || "gemini",
   ttsVoice: process.env.TTS_VOICE || "George", // default voice
   geminiTtsModel: process.env.GEMINI_TTS_MODEL || "gemini-3.8-flash-lite-tts",
@@ -46,6 +51,7 @@ export const config = {
   azureSpeechKey: process.env.AZURE_SPEECH_KEY,
   azureSpeechRegion: process.env.AZURE_SPEECH_REGION,
   azurePricePer1M: num(process.env.AZURE_PRICE_PER_1M_CHARS, 15), // $ per million characters, neural
+  azureFallbackVoice: process.env.AZURE_FALLBACK_VOICE || "", // Azure fallback voice override (mapping in media.mjs when empty)
 
   // DeepInfra FLUX.1 schnell (image fallback; note: model deprecates 2027-01-31,
   // after which DeepInfra redirects to FLUX-2-klein-9b - check DEEPINFRA_IMAGE_MODEL then)
@@ -96,6 +102,18 @@ export const config = {
   finalPreset: process.env.FINAL_PRESET || "ultrafast", // measured locally: final encode ~15s vs ~29s (veryfast) on a weak CPU; file ~2.9x bigger at same crf, visual quality similar. Set FINAL_PRESET=veryfast to revert.
   // Showcase previews (make-showcase.mjs refuses to run without a budget)
   showcaseBudgetUsd: num(process.env.SHOWCASE_BUDGET_USD, 0),
+  // Provider quota reservation + circuit breaker (media.mjs, migration 026).
+  // With 20-100 renders starting together, every job would otherwise hammer
+  // a free quota that is already used up. Before spending free quota a job
+  // atomically reserves it in the database; when the day's reservation is
+  // full it goes straight to the next provider (DeepInfra/Azure/Aura)
+  // instead of collecting 429s. Fail-soft: until migration 026 is applied
+  // (or with PROVIDER_QUOTA_RESERVATION=0) behaviour is exactly as before.
+  quotaReservation: process.env.PROVIDER_QUOTA_RESERVATION !== "0",
+  cfNeuronDailyLimit: num(process.env.CLOUDFLARE_NEURON_DAILY_LIMIT, 9500), // free pool is 10,000/day; keep a buffer
+  geminiVoiceDailyLimit: num(process.env.GEMINI_VOICE_DAILY_LIMIT, 10), // free TTS calls/day
+  breakerThreshold: num(process.env.PROVIDER_BREAKER_THRESHOLD, 3), // consecutive busy/limit answers before cooldown
+  breakerCooldownSec: num(process.env.PROVIDER_BREAKER_COOLDOWN_SEC, 60),
   // Series ready email (optional): RESEND_API_KEY + EMAIL_FROM
   resendApiKey: process.env.RESEND_API_KEY || "",
   emailFrom: process.env.EMAIL_FROM || "",
