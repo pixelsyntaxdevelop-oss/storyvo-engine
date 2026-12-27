@@ -77,8 +77,26 @@ function friendly(e) {
     return `We could not write a script for this idea. ${tail} A slightly different topic usually works.`;
   if (/timed out|timeout/i.test(m))
     return `This video took too long to make and was stopped. ${tail}`;
+  if (/ffmpeg|final render|scene .* clip/i.test(m))
+    return `Something went wrong while putting this video together. ${tail}`;
+  if (/upload|storage|R2|download failed/i.test(m))
+    return `Your video was made but could not be saved. ${tail}`;
   return `We could not make this video. ${tail}`;
 }
+
+// Failures worth an automatic whole-video retry before refunding: busy
+// providers, timeouts, network blips, local encode/upload hiccups. Daily
+// quota exhaustion and content/safety refusals will not heal in seconds,
+// so those refund immediately with their clear message instead of burning
+// more free quota on retries that cannot succeed.
+function isTransient(e) {
+  const m = String(e?.message ?? e);
+  if (/free image limit|free .* quota|daily|neurons|content rules|safety|blocked|NSFW|needs your uploaded|refunded/i.test(m)) return false;
+  if (e?.retry) return true;
+  if (e?.status === 429 || e?.status >= 500) return true;
+  return /timed out|timeout|network error|fetch failed|ECONN|ETIMEDOUT|EAI_AGAIN|ffmpeg|upload|storage|download failed|all image providers failed|voice service unavailable|script writer|returned no (image|audio)|error (429|5\d\d)/i.test(m);
+}
+const MAX_JOB_TRIES = Math.max(1, Number(process.env.MAX_JOB_TRIES || 3));
 
 // Write the real per-video usage (migration 024 columns + usage jsonb).
 // Best effort only: before migration 024 is applied these columns do not
@@ -130,8 +148,12 @@ async function processOne(job) {
     }).catch(() => {});
   };
   onProgress({ stage: "start", pct: 3, label: "Starting your video" });
+  let finished = false;
+  let priorCost = 0; // API cost of failed tries, added to the final cost
+  for (let jobTry = 1; ; jobTry++) {
   try {
     result = await makeVideo(job, log, onProgress);
+    if (priorCost) result.cost = Math.round((result.cost + priorCost) * 10000) / 10000;
     const key = `${job.user_id}/${job.id}.mp4`;
     const data = { publicUrl: await saveVideo(db, key, result.file, log) };
     // Record which image provider made each scene (admin cost view); best effort only.
@@ -149,8 +171,15 @@ async function processOne(job) {
         titles: result.titles ?? null, sources: result.sources ?? [] } }).eq("id", job.id);
     } catch (e) { console.warn(`could not save image providers: ${e.message}`); }
     await saveUsage(job, result.usage, (Date.now() - t0) / 1000);
-    const { error } = await db.rpc("finish_video", { p_video: job.id, p_url: data.publicUrl, p_cost: result.cost });
-    if (error) throw error;
+    let finishErr;
+    for (let i = 1; i <= 3; i++) {
+      const { error } = await db.rpc("finish_video", { p_video: job.id, p_url: data.publicUrl, p_cost: result.cost });
+      if (!error) { finishErr = null; break; }
+      finishErr = error;
+      if (i < 3) await sleep(2 * i);
+    }
+    if (finishErr) throw finishErr;
+    finished = true;
     // "Your video is ready" email AFTER finish_video: the dashboard shows the
     // video ready without waiting for the email round-trip.
     try {
@@ -169,7 +198,24 @@ async function processOne(job) {
       }
     } catch (e) { console.warn(`ready email skipped: ${e.message}`); }
     log(`done in ${((Date.now() - t0) / 1000).toFixed(0)}s, ${result.seconds.toFixed(1)}s video, cost $${result.cost}`);
+    break;
   } catch (e) {
+    if (!finished && jobTry < MAX_JOB_TRIES && isTransient(e)) {
+      // Automatic retry before any refund: most failures are a busy
+      // provider or a one-off hiccup, and the user should simply get
+      // their video a little later instead of a failure + refund.
+      const waitS = Math.round((jobTry === 1 ? 10 : 30) * (0.7 + Math.random() * 0.6));
+      priorCost += e.cost ?? 0;
+      log(`try ${jobTry} failed (${String(e?.message ?? e).slice(0, 140)}); retrying in ${waitS}s`);
+      onProgress({ stage: "retry", pct: 5, label: "That hit a snag — trying again automatically" });
+      if (result?.dir) { await rm(result.dir, { recursive: true, force: true }); result = undefined; }
+      await sleep(waitS);
+      continue;
+    }
+    if (finished) { // video is done and recorded; nothing to refund or retry
+      console.warn(`[${job.id.slice(0, 8)}] post-finish step failed (video already ready):`, e?.message ?? e);
+      break;
+    }
     console.error(`[${job.id.slice(0, 8)}] failed:`, e);
     // Keep the real cost + usage even for failed videos, so the admin
     // page shows true spending. The refund itself must always run, so
@@ -177,10 +223,27 @@ async function processOne(job) {
     try { await db.from("videos").update({ cost_usd: e.cost ?? 0 }).eq("id", job.id); }
     catch (e2) { console.warn(`could not save failed cost: ${e2.message}`); }
     await saveUsage(job, e.usage, (Date.now() - t0) / 1000);
-    const { error: rErr } = await db.rpc("refund_video", { p_video: job.id, p_error: friendly(e) });
+    // Keep the RAW error where only the admin can read it (meta.last_error):
+    // the public engine log deliberately prints no error detail, so without
+    // this the real failure reason is lost and cannot be diagnosed later.
+    try {
+      const { data: rowNow } = await db.from("videos").select("meta").eq("id", job.id).single();
+      await db.from("videos").update({ meta: { ...(rowNow?.meta ?? {}),
+        last_error: String(e?.message ?? e).slice(0, 500),
+        last_error_at: new Date().toISOString(), job_tries: jobTry } }).eq("id", job.id);
+    } catch (e2) { console.warn(`could not save raw error: ${e2.message}`); }
+    let rErr;
+    for (let i = 1; i <= 3; i++) {
+      const { error } = await db.rpc("refund_video", { p_video: job.id, p_error: friendly(e) });
+      if (!error) { rErr = null; break; }
+      rErr = error;
+      if (i < 3) await sleep(2 * i);
+    }
     if (rErr) console.error(`[${job.id.slice(0, 8)}] refund failed:`, rErr.message);
+    break;
   } finally {
     if (result?.dir) await rm(result.dir, { recursive: true, force: true });
+  }
   }
 }
 

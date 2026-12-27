@@ -27,8 +27,17 @@ export async function saveVideo(db, key, file, log = console.log, contentType = 
     }
     log("R2 not available, saving to Supabase instead");
   }
-  const { error } = await db.storage.from("videos").upload(key, body, { contentType, upsert: true, cacheControl: "31536000" });
-  if (error) throw error;
+  // The video is already made at this point: a storage hiccup must not
+  // throw it away, so the Supabase route retries like the R2 route does.
+  let lastErr;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const { error } = await db.storage.from("videos").upload(key, body, { contentType, upsert: true, cacheControl: "31536000" });
+    if (!error) { lastErr = null; break; }
+    lastErr = error;
+    log(`Supabase upload try ${attempt} failed (${String(error.message ?? error).slice(0, 100)})`);
+    if (attempt < 3) await new Promise((r) => setTimeout(r, 1500 * attempt));
+  }
+  if (lastErr) throw lastErr;
   return db.storage.from("videos").getPublicUrl(key).data.publicUrl;
 }
 

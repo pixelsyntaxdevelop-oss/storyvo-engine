@@ -28,10 +28,31 @@ import { findMoments, cutClips } from "./podcast-clipping.mjs";
 import { run } from "./ffmpeg.mjs";
 
 async function download(url, file) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(120_000) });
-  if (!res.ok) throw new Error(`download failed ${res.status}`);
-  await writeFile(file, Buffer.from(await res.arrayBuffer()));
-  return file;
+  let lastErr;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+      if (!res.ok) throw new Error(`download failed ${res.status}`);
+      await writeFile(file, Buffer.from(await res.arrayBuffer()));
+      return file;
+    } catch (e) {
+      lastErr = e;
+      if (attempt < 3) await new Promise((r) => setTimeout(r, 1500 * attempt));
+    }
+  }
+  throw lastErr;
+}
+
+// One retry for a local encode step: ffmpeg failures here are almost
+// always transient (a half-written input, a momentary resource squeeze),
+// and redoing one clip is far cheaper than failing the whole video.
+async function retryOnce(label, log, fn) {
+  try { return await fn(); }
+  catch (e) {
+    log(`${label} failed once (${String(e.message).slice(0, 100)}), retrying`);
+    await new Promise((r) => setTimeout(r, 1000));
+    return fn();
+  }
 }
 
 const TAIL = 0.6; // seconds of quiet after the last word
@@ -117,8 +138,9 @@ export async function makeVideo(job, log = console.log, onProgress = null) {
     // Titles are a separate Gemini call: run it alongside images/voice/render
     // instead of serially after the final encode (was pure added wait).
     const titlesP = generateTitles({ script, topic: job.prompt, language: job.language }).catch(() => null);
-    const whooshP = makeWhoosh(p("whoosh.wav"), transitionFor(options)?.sfx ?? "whoosh");
-    whooshP.catch(() => {}); // awaited before finalVideo; avoid unhandled rejection if an earlier step fails
+    const whooshP = makeWhoosh(p("whoosh.wav"), transitionFor(options)?.sfx ?? "whoosh")
+      .then(() => p("whoosh.wav"))
+      .catch(() => null); // a missing whoosh sound must never fail the video
     const seed = Math.floor(Math.random() * 1e9);
     const spoken = script.scenes.map((s) => s.speech || s.narration);
 
@@ -212,10 +234,10 @@ export async function makeVideo(job, log = console.log, onProgress = null) {
           imagesDone === 1 ? { previewFile: p(`img${i}.png`) } : {});
         if (!animate) {
           // every clip but the last runs a little longer: covered by transition
-          early[i] = timingP.then(() => ffmpegSlot(() => sceneClip({
+          early[i] = timingP.then(() => ffmpegSlot(() => retryOnce(`scene ${i + 1} clip`, log, () => sceneClip({
             image: p(`img${i}.png`), seconds: scenes[i].seconds + (i < scenes.length - 1 ? config.transition : 0),
             index: i + seed, file: p(`clip${i}.mp4`), shape, options,
-          })));
+          }))));
           early[i].catch(() => {});
         }
         return r;
@@ -263,14 +285,14 @@ export async function makeVideo(job, log = console.log, onProgress = null) {
     await writeCaptions({ scenes, language: job.language, watermark: job.watermark, captionStyle: job.caption_style,
       options: captionOptions, title: script.title, file: p("captions.ass"), shape });
     const out = p("final.mp4");
-    await whooshP;
-    await finalVideo({
+    const whooshFile = await whooshP;
+    await retryOnce("final render", log, () => finalVideo({
       clips: scenes.map((_, i) => p(`clip${i}.mp4`)), starts: scenes.map((s) => s.start),
-      voice: noVoice ? null : p("voice.mp3"), whoosh: p("whoosh.wav"), captions: p("captions.ass"),
+      voice: noVoice ? null : p("voice.mp3"), whoosh: whooshFile, captions: p("captions.ass"),
       music: options.music === false ? null : pickMusic(job.style, seed), seconds: t, seed,
       look: options.look ?? "auto", style: job.style, progress: options.progress !== false,
       file: out, shape, options, clipAudio,
-    });
+    }));
     lap("final render done");
     progress("upload", 94, "Almost done — finishing your video");
     const titles = await titlesP;

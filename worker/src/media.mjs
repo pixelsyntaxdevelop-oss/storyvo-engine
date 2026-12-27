@@ -87,7 +87,12 @@ async function timedFetch(url, opts, timeoutMs, name) {
       err.status = 503;
       throw err;
     }
-    throw e;
+    // A plain network failure (DNS, reset, "fetch failed") is just as
+    // transient as a timeout: mark it 503 so retries and the provider
+    // fallback chain treat it that way instead of failing the video.
+    const err = new Error(`${name} network error: ${String(e?.cause?.code ?? e?.message ?? e).slice(0, 120)}`);
+    err.status = 503;
+    throw err;
   }
 }
 // POST with retries: busy (429) or a short hiccup (5xx) waits and tries again
@@ -145,7 +150,8 @@ const providerReady = (name) =>
   : name === "deepinfra" ? Boolean(config.deepinfraKey)
   : Boolean(config.falKey);
 const fallbackable = (e) =>
-  e?.status === 429 || e?.status >= 500 || /limit|neurons|daily|not set up|missing/i.test(String(e?.message));
+  e?.status === 429 || e?.status >= 500 ||
+  /limit|neurons|daily|not set up|missing|returned no (image|audio)|network error|timed out/i.test(String(e?.message));
 
 // Try each provider in order; exported so the fallback order can be tested
 // with fake providers (see test-image-fallback.mjs).
@@ -190,8 +196,17 @@ export async function makeImage({ prompt, character, style, seed, file, index, s
   } catch (e) {
     // A scene blocked by the safety filter is replaced by a calm, atmospheric shot in the same style,
     // so one scary or dramatic line never stops the whole video.
-    if (!/NSFW|safety|8007/i.test(String(e.message))) throw e;
-    return make(`atmospheric establishing shot that sets the mood, empty scene, no people. ${look}. ${sh.composition}, no text`);
+    if (/NSFW|safety|8007/i.test(String(e.message))) {
+      return make(`atmospheric establishing shot that sets the mood, empty scene, no people. ${look}. ${sh.composition}, no text`);
+    }
+    // Quota/daily-limit failures will not heal in seconds; anything else
+    // (a prompt the provider chokes on, a one-off 400) gets one more pass
+    // through the whole chain with a short, simple version of the scene.
+    if (/free image limit|daily|neurons|quota/i.test(String(e.message))) throw e;
+    console.warn(`image retry with a simpler prompt (${String(e.message).slice(0, 100)})`);
+    await sleep(1500 + Math.random() * 1500);
+    const simple = `${String(prompt).slice(0, 220)}. ${look}. ${sh.composition}, no text, no watermark`;
+    return make(simple);
   }
 }
 
@@ -212,7 +227,7 @@ async function deepinfraImage(prompt, seed, file, shape) {
     { Authorization: `Bearer ${config.deepinfraKey}` },
     { prompt: prompt.slice(0, 2000), width: shape.imageWidth, height: shape.imageHeight,
       num_inference_steps: steps, num_images: 1, seed },
-    "DeepInfra image", 1, 60000);
+    "DeepInfra image", 2, 60000);
   const buf = parseDeepInfraImage(data);
   if (!buf?.length) throw new Error("DeepInfra image service returned no image");
   await writeFile(file, buf);
@@ -237,7 +252,7 @@ async function cloudflareImage(prompt, _seed, file, shape) {
   const url = (m) => `https://api.cloudflare.com/client/v4/accounts/${config.cfAccountId}/ai/run/${m}`;
   const auth = { Authorization: `Bearer ${config.cfApiToken}` };
   const limitHit = (e) => /4006|neurons|daily|limit/i.test(String(e.message));
-  let b64, used;
+  let b64, used, lastErr;
   for (const model of models) {
     try {
       if (model.includes("flux-2")) {
@@ -245,20 +260,21 @@ async function cloudflareImage(prompt, _seed, file, shape) {
         form.append("prompt", prompt.slice(0, 2000));
         form.append("width", String(shape.imageWidth));
         form.append("height", String(shape.imageHeight));
-        b64 = (await postForm(url(model), auth, form, "Cloudflare image", 1, 60000))?.result?.image;
+        b64 = (await postForm(url(model), auth, form, "Cloudflare image", 2, 60000))?.result?.image;
       } else {
-        const data = await post(url(model), auth, { prompt: prompt.slice(0, 2000), steps: 4, width: shape.imageWidth, height: shape.imageHeight }, "Cloudflare image", 1, 60000);
+        const data = await post(url(model), auth, { prompt: prompt.slice(0, 2000), steps: 4, width: shape.imageWidth, height: shape.imageHeight }, "Cloudflare image", 2, 60000);
         b64 = data?.result?.image;
       }
     } catch (e) {
       if (limitHit(e)) throw new Error("Today's free image limit is used up. Please try again tomorrow.");
       if (/NSFW|8007/i.test(String(e.message))) throw e; // safety replace happens in makeImage
+      lastErr = e;
       console.warn(`${model} failed (${String(e.message).slice(0, 120)}), trying ${models[1] === model ? "next provider" : models[1]}`);
       continue;
     }
     if (b64) { used = model; break; }
   }
-  if (!b64) throw new Error("Image service returned no image");
+  if (!b64) throw lastErr ?? new Error("Image service returned no image");
   await writeFile(file, Buffer.from(b64, "base64"));
   // Cost of the model that actually drew it. klein 4B: 6 output tiles x
   // $0.000287; schnell: 57.6 neurons.
@@ -284,7 +300,7 @@ async function postForm(url, headers, form, name, tries = 4, timeoutMs = 60000) 
 async function falImage(prompt, seed, file, shape) {
   const result = await post(`https://fal.run/${config.falImageModel}`, { Authorization: `Key ${config.falKey}` }, {
     prompt, image_size: { width: shape.imageWidth, height: shape.imageHeight }, num_inference_steps: 4, num_images: 1, seed, enable_safety_checker: true,
-  }, "fal image", 1, 60000);
+  }, "fal image", 2, 60000);
   const url = result.images?.[0]?.url;
   if (!url) throw new Error("Image model returned no image");
   if (result.has_nsfw_concepts?.[0]) throw new Error("NSFW: image blocked by the safety filter");
@@ -544,14 +560,27 @@ async function geminiVoice(text, file, voice, raw = false) {
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: raw ? voice : GEMINI_VOICES[voice] ?? "Charon" } } },
     },
   }, "Gemini voice", 2); // 2 tries only: a used-up free quota must hand over to Azure/Aura fast, not retry-storm
-  const part = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
+  let part = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
+  let usageData = data;
+  if (!part) {
+    await sleep(2000 + Math.random() * 2000);
+    const again = await post(url, { "x-goog-api-key": config.geminiKey }, {
+      contents: [{ parts: [{ text: `Say in a warm, engaging storyteller voice, at a natural pace:\n\n${text}` }] }],
+      generationConfig: {
+        responseModalities: ["AUDIO"],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: raw ? voice : GEMINI_VOICES[voice] ?? "Charon" } } },
+      },
+    }, "Gemini voice", 1);
+    part = again.candidates?.[0]?.content?.parts?.find((p) => p.inlineData);
+    usageData = again;
+  }
   if (!part) throw new Error("Voice service returned no audio");
   const rate = Number(/rate=(\d+)/.exec(part.inlineData.mimeType ?? "")?.[1] ?? 24000);
   const pcm = `${file}.pcm`;
   await writeFile(pcm, Buffer.from(part.inlineData.data, "base64"));
   await run("ffmpeg", ["-y", "-f", "s16le", "-ar", String(rate), "-ac", "1", "-i", pcm, "-c:a", "libmp3lame", "-b:a", "160k", file]);
   await rm(pcm, { force: true });
-  const u = data.usageMetadata ?? {};
+  const u = usageData.usageMetadata ?? {};
   return ((u.promptTokenCount ?? 0) * config.geminiTtsInPerM + (u.candidatesTokenCount ?? 0) * config.geminiTtsOutPerM) / 1e6;
 }
 

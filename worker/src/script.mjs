@@ -176,28 +176,46 @@ async function askOnce(job, plan) {
   let usedModel = "";
   for (const model of scriptModels()) {
     usedModel = model;
-    res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      method: "POST",
-      signal: AbortSignal.timeout(45000),
-      headers: { "Content-Type": "application/json", "x-goog-api-key": config.geminiKey },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: buildPrompt(job, plan) }] }],
-        generationConfig: { responseMimeType: "application/json", temperature: 1.0, seed: hashString(job.id ?? Math.random()) % 2 ** 31 },
-      }),
-    });
+    try {
+      res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+        method: "POST",
+        signal: AbortSignal.timeout(45000),
+        headers: { "Content-Type": "application/json", "x-goog-api-key": config.geminiKey },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: buildPrompt(job, plan) }] }],
+          generationConfig: { responseMimeType: "application/json", temperature: 1.0, seed: hashString(job.id ?? Math.random()) % 2 ** 31 },
+        }),
+      });
+    } catch (e) {
+      // Timeout / network blip on this model: the next model (and the
+      // outer retry in writeScript) still gets its chance.
+      res = null;
+      lastErr = `${model} network: ${String(e?.cause?.code ?? e?.message ?? e).slice(0, 120)}`;
+      console.warn(`script model ${model} unreachable, trying the next one`);
+      continue;
+    }
     if (res.ok) break;
     lastErr = `${model} ${res.status}: ${(await res.text()).slice(0, 200)}`;
-    if (![429, 500, 502, 503, 504, 404].includes(res.status)) break;
+    // Only a bad/revoked key (401/403) stops the chain; a model-specific
+    // 400/404 or a busy 429/5xx hands over to the next model.
+    if ([401, 403].includes(res.status)) break;
     console.warn(`script model ${model} unavailable (${res.status}), trying the next one`);
   }
-  if (!res.ok) {
+  if (!res?.ok) {
     const err = new Error(`Script writer error ${lastErr}`);
-    err.retry = res.status === 429 || res.status >= 500;
+    err.retry = !res || res.status === 429 || res.status >= 500;
     throw err;
   }
   const data = await res.json();
   const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-  if (!text) throw new Error("This topic could not be written (it may break content rules). Try a different idea.");
+  if (!text) {
+    // An empty answer with a safety block is a real content refusal; an
+    // empty answer without one is usually transient, so retry it.
+    const blocked = data.promptFeedback?.blockReason ||
+      /SAFETY|PROHIBITED|BLOCKLIST/i.test(String(data.candidates?.[0]?.finishReason ?? ""));
+    if (blocked) throw new Error("This topic could not be written (it may break content rules). Try a different idea.");
+    throw Object.assign(new Error("Script writer returned an empty answer"), { retry: true });
+  }
 
   let script;
   try {
