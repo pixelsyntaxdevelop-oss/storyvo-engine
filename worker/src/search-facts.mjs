@@ -19,7 +19,7 @@
 // - Pricing (same page): Gemini 3+ bills per search query executed,
 //   5,000 free/month then $14 per 1,000 ($0.014/query default below).
 import { config } from "./config.mjs";
-import { planScenes } from "./script.mjs";
+import { LANGUAGE_NAMES, cleanNarration, planScenes } from "./script.mjs";
 
 const clean = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 
@@ -126,23 +126,27 @@ export async function writeSourcedScript({ topic, language = "en", durationSec =
   if (!clean(topic)) throw new Error("writeSourcedScript needs a topic");
   if (config.mock) return mockSourcedScript({ topic, language, durationSec });
   if (!config.geminiKey) throw new Error("Missing GEMINI_API_KEY for search-grounded scripts");
-  const plan = planScenes(durationSec);
+  const plan = planScenes(durationSec, language);
   const prompt = `Research this topic with Google Search, then write a short
 factual video script using ONLY facts you found in the search results.
 Topic: """${clean(topic)}"""
-Narration language code: ${language}
+Narration language: ${LANGUAGE_NAMES[language] ?? language}. Write ALL narration and the title in that language and script only - no Roman/English words in Hindi/Urdu narration.
 Length: about ${durationSec} seconds, exactly ${plan.scenes} scenes,
-about ${plan.wordsPerScene} words of narration per scene.
+about ${plan.wordsPerScene} words of narration per scene (${plan.words} words total, count them).
 Rules:
 - Every factual claim must come from the search results. If sources
   disagree or a fact is unverified, leave it out. Never invent dates,
   numbers, names or quotes.
-- Scene 1 hooks with the most surprising verified fact.
+- Scene 1 hooks with the most surprising verified fact. Each scene follows
+  from the one before it; the last scene lands the payoff.
 - Narration is spoken text only: no citations, URLs, stage directions,
-  emojis or hashtags in the narration itself.
-- image_prompt: English, one clear visual moment, safe for work, no text.
-Return JSON only:
-{"title": string, "character": "", "scenes": [{"narration": string, "image_prompt": string}]}`;
+  emojis or hashtags in the narration itself. Write numbers, years and
+  dates as spoken words in the narration language, never digits.
+- image_prompt: English, 25-60 words, shows exactly what that scene's
+  narration talks about (subject, action, place, mood), safe for work,
+  no text, letters or signs in the image.
+${language === "ur" ? '- Also give "speech" per scene: the SAME narration word for word in Hindi Devanagari script for the voice; "narration" stays in Urdu script for captions.\n' : ""}Return JSON only:
+{"title": string, "character": "", "scenes": [{"narration": string, ${language === "ur" ? '"speech": string, ' : ""}"image_prompt": string}]}`;
   const res = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${config.geminiModel}:generateContent`,
     {
@@ -171,18 +175,26 @@ Return JSON only:
         title: clean(raw.title),
         character: clean(raw.character),
         scenes: scenes.map((s) => ({
-          narration: clean(s.narration),
+          narration: cleanNarration(s.narration),
+          ...(clean(s.speech) ? { speech: cleanNarration(s.speech) } : {}),
           image_prompt: clean(s.image_prompt) || `documentary scene about ${clean(topic)}, no text`,
         })),
       };
     }
   } catch { /* fall through to plain-text handling */ }
   if (!script) {
-    // Model answered in prose: keep its words as one scene rather than
-    // dropping a grounded answer on the floor.
+    // Model answered in prose: split its sentences across the planned
+    // scenes rather than one giant scene (which wrecked timing/captions).
+    const sentences = cleanNarration(text).split(/(?<=[.!?।۔])\s+/).filter(Boolean);
+    const per = Math.max(1, Math.ceil(sentences.length / plan.scenes));
+    const chunks = [];
+    for (let i = 0; i < sentences.length; i += per) chunks.push(sentences.slice(i, i + per).join(" "));
     script = {
       title: clean(topic).slice(0, 60), character: "",
-      scenes: [{ narration: clean(text), image_prompt: `documentary scene about ${clean(topic)}, no text` }],
+      scenes: (chunks.length ? chunks : [cleanNarration(text)]).map((narration, i) => ({
+        narration,
+        image_prompt: `documentary scene about ${clean(topic)}, part ${i + 1}, no text, no watermark`,
+      })),
     };
   }
 

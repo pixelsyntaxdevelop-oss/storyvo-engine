@@ -99,7 +99,7 @@ export async function generateTitles({ script, topic, language = "en" } = {}) {
   if (config.mock || !config.geminiKey) return fallbackTitles(input);
   const prompt = `You write posting text for a short vertical video.
 Topic: ${clean(topic) || "(from the script)"}
-Language: ${language} (write titles/description/caption in this language)
+Language: ${{ hi: "Hindi in Devanagari script", ur: "Urdu in Urdu script", ar: "Arabic" }[language] ?? language} (write titles/description/caption in this language and script only; hashtags may stay English)
 Script: """${text.slice(0, 4000)}"""
 
 Rules:

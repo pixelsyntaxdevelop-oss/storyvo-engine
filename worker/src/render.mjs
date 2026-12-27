@@ -114,9 +114,14 @@ const ts = (t) => {
 
 // Every word gets its own moment, timed by its length inside the spoken part of the scene.
 // Words are grouped into bites of 3 (2 for long words) that sit on screen together.
+// Visible letters only: Devanagari/Urdu combining marks are not extra
+// letters. Counting raw string length made Hindi/Urdu caption groups break
+// after 1-2 words (flashing too fast) and skewed word timing.
+const visibleLetters = (w) => (String(w).match(/\p{L}|\p{N}/gu) ?? []).length;
 function timeWords(text, start, seconds, maxWords = 3, maxLetters = 16) {
   const words = esc(text).split(" ").filter(Boolean);
-  const weight = (w) => w.length + 2; // +2: a short pause between words
+  const weight = (w) => visibleLetters(w) + 2 +
+    (/[,;:]$/.test(w) ? 2 : 0) + (/[.!?।۔]$/.test(w) ? 4 : 0); // pauses after punctuation
   const total = words.reduce((s, w) => s + weight(w), 0) || 1;
   let t = start;
   const timed = words.map((w) => {
@@ -129,7 +134,7 @@ function timeWords(text, start, seconds, maxWords = 3, maxLetters = 16) {
   let g = [];
   for (const w of timed) {
     g.push(w);
-    const letters = g.reduce((s, x) => s + x.word.length, 0);
+    const letters = g.reduce((s, x) => s + visibleLetters(x.word), 0);
     if (g.length === maxWords || letters > maxLetters) { groups.push(g); g = []; }
   }
   if (g.length) groups.push(g);
@@ -182,6 +187,12 @@ function gradientWord(word, from, to) {
 
 // The caption looks users can pick on the setup page
 function captionEvents(groups, style, upper, scale = 1, opts = {}) {
+  // Per-letter styles (gradient, typewriter) split Devanagari conjuncts and
+  // break Arabic/Urdu letter joining, so Hindi/Urdu/Arabic captions came
+  // out with broken, wrong-looking words. For those scripts the same looks
+  // are done per word instead, keeping every word's shaping intact.
+  if (opts.complexScript && style === "gradient") style = "highlight";
+  if (opts.complexScript && style === "typewriter") style = "reveal";
   const accent = CAPTION_COLORS[opts.captionColor] ?? ACCENT;
   const out = [];
   const fmt = (w) => (upper ? w.toUpperCase() : w);
@@ -325,14 +336,15 @@ export async function writeCaptions({ scenes, language, watermark, captionStyle 
     const wordsPerLine = [1, 2, 3, 4].includes(options.wordsPerLine) ? options.wordsPerLine : sh.maxWords;
     lines.push(...captionEvents(
       timeWords(s.narration, s.start, s.speech, wordsPerLine, Math.max(sh.maxLetters, wordsPerLine * 7)),
-      captionStyle, upper, scale, options));
+      captionStyle, upper, scale, { ...options, complexScript: NO_CAPS.has(language) }));
   }
   const end = scenes.at(-1).start + scenes.at(-1).seconds;
   if (watermark) lines.push(`Dialogue: 1,${ts(0)},${ts(end)},Mark,,0,0,0,,Made with ${esc(config.appName)}`);
 
   // Hook title: big words at the top for the first ~2.6 seconds, the thing that stops the scroll.
   // Wide screens fit it on one line; narrower shapes split it over two.
-  const hook = esc(title || "").slice(0, 60);
+  const hook = esc(title || "").split(" ").reduce((acc, w) =>
+    (acc && (acc + " " + w).length > 60 ? acc : acc ? `${acc} ${w}` : w), "");
   const hookSize = Math.round((NO_CAPS.has(language) ? 96 : 104) * scale);
   if (options.hook !== false && hook) {
     // Wrap by hand (WrapStyle 0 never wraps): as many words per line as fit

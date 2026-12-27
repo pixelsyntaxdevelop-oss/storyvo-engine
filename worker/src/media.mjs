@@ -181,23 +181,54 @@ export async function tryProviders(order, make, ready = providerReady) {
 }
 
 // Returns { cost, provider } for the image (cost in dollars at paid prices).
+const PERSON_WORDS = /\b(main character|man|woman|boy|girl|person|people|he|she|his|her|him|keeper|farmer|king|queen|prince|princess|child|children|mother|father|old man|old woman|young|villager|traveler|traveller|soldier|teacher|doctor|fisherman|shepherd|merchant|girl|baby|family|friend|brother|sister|husband|wife|prophet|messenger|warrior|hunter|baker|driver|worker|student|grandmother|grandfather)\b/i;
+// An image prompt that is not English (narration leaked into it) draws
+// gibberish. Strip non-Latin runs; if nothing usable is left, fall back to
+// a plain storytelling scene instead of feeding Hindi/Urdu to the model.
+export function cleanImagePrompt(prompt) {
+  const cleaned = String(prompt ?? "")
+    .replace(/[\u0900-\u097F\u0600-\u06FF\u0750-\u077F]+/g, " ")
+    .replace(/\s+/g, " ").trim();
+  return cleaned.split(" ").filter(Boolean).length >= 5
+    ? cleaned
+    : "an emotional storytelling moment in a detailed setting, expressive light";
+}
+// Safety retry keeps the SAME scene (place, subject, mood) with the
+// frightening words taken out, instead of a generic empty shot that does
+// not match the narration at all.
+export function softenImagePrompt(prompt) {
+  return cleanImagePrompt(prompt)
+    .replace(/\b(blood|bloody|gore|corpse|dead body|killing|killed|murder|weapon|gun|knife|sword|attack|attacking|horror|terrifying|demon|monster|ghost|grave|tomb|fire burning|burning alive|war|battle|fight|fighting|wound|injured|pain|screaming)\b/gi, " ")
+    .replace(/\s+/g, " ").trim() + ", calm and safe mood, soft light";
+}
 export async function makeImage({ prompt, character, style, seed, file, index, shape }) {
   const sh = shape ?? shapeFor();
   if (config.mock) return { cost: await mockImage(file, index, sh), provider: "mock" };
   const look = STYLE_LOOKS[style] ?? STYLE_LOOKS.cinematic;
-  const full = [prompt, character && `Main character: ${character}.`, look,
-    `${sh.composition} with the subject in the centre, no text, no letters, no watermark`].filter(Boolean).join(". ");
+  const scene = cleanImagePrompt(prompt);
+  // The character look used to be glued onto EVERY scene, so the main
+  // character appeared even in empty places/object shots and the picture
+  // stopped matching the narration. Add it only when the scene actually
+  // has the character (or another person) in it.
+  const withCharacter = character && PERSON_WORDS.test(scene)
+    ? `the main character (${character}), same face, same outfit in every scene`
+    : "";
+  const full = [scene, withCharacter, look,
+    `single clear scene, exactly the described subject and action, no extra people, anatomically correct faces and hands, ${sh.composition} with the subject in the centre, no text, no letters, no signs, no watermark`].filter(Boolean).join(". ");
+  // A different seed per scene: one shared seed made every picture come out
+  // with near-identical composition, so scenes looked wrong/repeated.
+  const sceneSeed = (Number(seed) || 0) + (Number(index) || 0) * 7919;
   const make = (pr) => tryProviders(providerOrder(), (name) =>
-    name === "deepinfra" ? deepinfraImage(pr, seed, file, sh)
-    : name === "fal" ? falImage(pr, seed, file, sh)
-    : cloudflareImage(pr, seed, file, sh));
+    name === "deepinfra" ? deepinfraImage(pr, sceneSeed, file, sh)
+    : name === "fal" ? falImage(pr, sceneSeed, file, sh)
+    : cloudflareImage(pr, sceneSeed, file, sh));
   try {
     return await make(full);
   } catch (e) {
     // A scene blocked by the safety filter is replaced by a calm, atmospheric shot in the same style,
     // so one scary or dramatic line never stops the whole video.
     if (/NSFW|safety|8007/i.test(String(e.message))) {
-      return make(`atmospheric establishing shot that sets the mood, empty scene, no people. ${look}. ${sh.composition}, no text`);
+      return make(`${softenImagePrompt(prompt)}. ${look}. ${sh.composition}, no text, no letters, no watermark`);
     }
     // Quota/daily-limit failures will not heal in seconds; anything else
     // (a prompt the provider chokes on, a one-off 400) gets one more pass
@@ -205,7 +236,7 @@ export async function makeImage({ prompt, character, style, seed, file, index, s
     if (/free image limit|daily|neurons|quota/i.test(String(e.message))) throw e;
     console.warn(`image retry with a simpler prompt (${String(e.message).slice(0, 100)})`);
     await sleep(1500 + Math.random() * 1500);
-    const simple = `${String(prompt).slice(0, 220)}. ${look}. ${sh.composition}, no text, no watermark`;
+    const simple = `${cleanImagePrompt(prompt).slice(0, 220).replace(/\s+\S*$/, "")}. ${look}. ${sh.composition}, no text, no watermark`;
     return make(simple);
   }
 }
@@ -342,8 +373,27 @@ const AZURE_VOICES = {
   Aria: "en-US-AriaNeural", Sarah: "en-US-JennyNeural",
   Roger: "en-US-GuyNeural", Laura: "en-US-EmmaMultilingualNeural",
 };
-export function azureFallbackVoiceId(legacy) {
+const AZURE_MALE = new Set(["George", "Brian", "Roger", "Orus", "Fenrir", "Enceladus", "Sadaltager", "Achird", "Alnilam"]);
+// Native Azure voices per narration language. An en-US voice reading Hindi
+// or Arabic script mispronounces it badly; a native voice does not. Urdu
+// narration is voiced from its Devanagari "speech" copy, so it takes the
+// Hindi voice. AZURE_FALLBACK_VOICE still overrides everything.
+const AZURE_NATIVE = {
+  hi: { male: "hi-IN-MadhurNeural", female: "hi-IN-SwaraNeural" },
+  ur: { male: "hi-IN-MadhurNeural", female: "hi-IN-SwaraNeural" },
+  ar: { male: "ar-EG-ShakirNeural", female: "ar-EG-SalmaNeural" },
+  es: { male: "es-ES-AlvaroNeural", female: "es-ES-ElviraNeural" },
+  fr: { male: "fr-FR-HenriNeural", female: "fr-FR-DeniseNeural" },
+  de: { male: "de-DE-ConradNeural", female: "de-DE-KatjaNeural" },
+  pt: { male: "pt-BR-AntonioNeural", female: "pt-BR-FranciscaNeural" },
+  it: { male: "it-IT-DiegoNeural", female: "it-IT-ElsaNeural" },
+  tr: { male: "tr-TR-AhmetNeural", female: "tr-TR-EmelNeural" },
+  id: { male: "id-ID-ArdiNeural", female: "id-ID-GadisNeural" },
+};
+export function azureFallbackVoiceId(legacy, language = "en") {
   if (config.azureFallbackVoice) return config.azureFallbackVoice;
+  const native = AZURE_NATIVE[String(language).slice(0, 2)];
+  if (native) return AZURE_MALE.has(legacy) ? native.male : native.female;
   return AZURE_VOICES[legacy] ?? (AURA_ES_MALE.has(legacy)
     ? "en-US-AndrewMultilingualNeural" : "en-US-EmmaMultilingualNeural");
 }
@@ -382,31 +432,41 @@ export async function makeVoice({ text, file, voice, language = "en", options = 
     }
   };
   let r = null;
-  if (config.ttsProvider === "fal" && chosen.provider !== "azure") {
+  // Aura-2 only speaks English/Spanish and the fal voice is English-first:
+  // sending Hindi/Urdu/Arabic text to them produced garbled narration, so
+  // for other languages they are skipped and Gemini (multilingual) leads.
+  if (config.ttsProvider === "fal" && chosen.provider !== "azure" && lang === "en") {
     r = await attempt("fal", 1, () => falVoice(text, file, legacy));
-  } else if (config.ttsProvider === "aura" && chosen.provider !== "azure") {
-    const auraLang = lang === "es" ? "es" : "en";
-    r = await attempt("aura", splitText(text, 1800).length, () => auraVoice(text, file, legacy, auraLang));
+  } else if (config.ttsProvider === "aura" && chosen.provider !== "azure" && (lang === "en" || lang === "es")) {
+    r = await attempt("aura", splitText(text, 1800).length, () => auraVoice(text, file, legacy, lang));
   } else if (config.ttsProvider === "azure" && chosen.provider !== "azure" &&
              config.azureSpeechKey && config.azureSpeechRegion) {
     r = await attempt("azure", splitText(text, 1200).length,
-      () => azureVoice(text, file, azureFallbackVoiceId(legacy), options));
+      () => azureVoice(text, file, azureFallbackVoiceId(legacy, lang), options));
   }
   if (!r && chosen.provider === "azure") {
-    r = await attempt("azure", splitText(text, 1200).length, () => azureVoice(text, file, chosen.id, options));
+    // A picked non-multilingual voice from another language (e.g. en-US
+    // Aria for a Hindi video) cannot read the script: swap in the native
+    // voice for the narration language, keeping the gender. Multilingual
+    // voices are left as picked.
+    const voiceLang = chosen.id.slice(0, 2).toLowerCase();
+    const spokenLang = lang === "ur" ? "hi" : lang;
+    const id = /multilingual/i.test(chosen.id) || voiceLang === spokenLang
+      ? chosen.id : azureFallbackVoiceId(legacy, lang);
+    r = await attempt("azure", splitText(text, 1200).length, () => azureVoice(text, file, id, options));
   }
   if (!r && config.geminiKey) {
     // Reserve one of the day's free Gemini voice calls first; when they
     // are all reserved, go straight to Azure/Aura instead of a 429.
     r = await attempt("gemini", 1, async () => {
       if (!(await reserveQuota("gemini_voice", 1, config.geminiVoiceDailyLimit))) throw quotaFull("voice");
-      return geminiVoice(text, file, chosen.provider === "gemini" ? chosen.id : GEMINI_VOICES[legacy], true);
+      return geminiVoice(text, file, chosen.provider === "gemini" ? chosen.id : GEMINI_VOICES[legacy], true, lang);
     });
   }
   if (!r && chosen.provider !== "azure" && config.ttsProvider !== "azure" &&
       config.azureSpeechKey && config.azureSpeechRegion) {
     r = await attempt("azure", splitText(text, 1200).length,
-      () => azureVoice(text, file, azureFallbackVoiceId(legacy), options));
+      () => azureVoice(text, file, azureFallbackVoiceId(legacy, lang), options));
   }
   if (!r && (lang === "en" || lang === "es") && config.cfAccountId && config.cfApiToken) {
     r = await attempt("aura", splitText(text, 1800).length, () => auraVoice(text, file, legacy, lang));
@@ -551,10 +611,19 @@ async function auraVoice(text, file, voice, lang) {
 }
 
 // Gemini TTS (free tier available). Returns raw 24 kHz PCM, which we turn into MP3.
-async function geminiVoice(text, file, voice, raw = false) {
+const TTS_LANGUAGE = {
+  hi: "Hindi", ur: "Urdu (written here in Devanagari script - pronounce the words as spoken Urdu/Hindustani)",
+  ar: "Arabic", es: "Spanish", fr: "French", de: "German", pt: "Portuguese",
+  it: "Italian", tr: "Turkish", id: "Indonesian", en: "English",
+};
+async function geminiVoice(text, file, voice, raw = false, language = "en") {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${config.geminiTtsModel}:generateContent`;
+  // Naming the language matters: without it the voice sometimes read Hindi
+  // with English pronunciation or translated a line. The instruction itself
+  // must never be spoken.
+  const instruction = `Read the following ${TTS_LANGUAGE[language] ?? "English"} text aloud exactly as written, in a warm, engaging storyteller voice with natural ${TTS_LANGUAGE[language] ?? "English"} pronunciation and a steady pace. Do not translate it, do not add or skip words, and do not read this instruction:`;
   const data = await post(url, { "x-goog-api-key": config.geminiKey }, {
-    contents: [{ parts: [{ text: `Say in a warm, engaging storyteller voice, at a natural pace:\n\n${text}` }] }],
+    contents: [{ parts: [{ text: `${instruction}\n\n${text}` }] }],
     generationConfig: {
       responseModalities: ["AUDIO"],
       speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: raw ? voice : GEMINI_VOICES[voice] ?? "Charon" } } },
@@ -565,7 +634,7 @@ async function geminiVoice(text, file, voice, raw = false) {
   if (!part) {
     await sleep(2000 + Math.random() * 2000);
     const again = await post(url, { "x-goog-api-key": config.geminiKey }, {
-      contents: [{ parts: [{ text: `Say in a warm, engaging storyteller voice, at a natural pace:\n\n${text}` }] }],
+      contents: [{ parts: [{ text: `${instruction}\n\n${text}` }] }],
       generationConfig: {
         responseModalities: ["AUDIO"],
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: raw ? voice : GEMINI_VOICES[voice] ?? "Charon" } } },

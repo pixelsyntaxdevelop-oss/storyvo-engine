@@ -93,7 +93,7 @@ export const config = {
   // Video (output size comes from the chosen shape, worker/src/ratio.mjs)
   fps: 30,
   wordsPerSecond: 1.7, // Gemini voices read at about this pace (measured)
-  secondsPerScene: 4, // a new picture about every 4 seconds keeps viewers watching
+  secondsPerScene: 5, // ~5s a scene: 4s scenes forced 6-word lines that chopped the story up and flashed pictures too fast; 5s gives one complete spoken thought per picture (and fewer images to pay for)
   musicDir: process.env.MUSIC_DIR || new URL("../music/", import.meta.url).pathname,
   transition: num(process.env.TRANSITION_SECONDS, 0.4), // crossfade between scenes
   whooshVolume: num(process.env.WHOOSH_VOLUME, 0.35),

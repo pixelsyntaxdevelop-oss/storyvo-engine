@@ -23,6 +23,20 @@ export function run(cmd, args, timeoutMs = 18 * 60 * 1000) {
   });
 }
 
+// Like run(), but returns everything ffmpeg printed (stdout + stderr).
+// Needed for analysis filters such as silencedetect, which report on stderr.
+export function runLog(cmd, args, timeoutMs = 120000) {
+  return new Promise((resolve) => {
+    const p = spawn(cmd, ["-hide_banner", ...args], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    const killer = setTimeout(() => p.kill("SIGKILL"), timeoutMs);
+    p.stdout.on("data", (d) => { out += d; });
+    p.stderr.on("data", (d) => { out += d; });
+    p.on("error", () => { clearTimeout(killer); resolve(out); });
+    p.on("close", () => { clearTimeout(killer); resolve(out); });
+  });
+}
+
 export async function durationOf(file) {
   const out = await run("ffprobe", ["-show_entries", "format=duration", "-of", "default=nw=1:nk=1", file]);
   const d = Number(out.trim());

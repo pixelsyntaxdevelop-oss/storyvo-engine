@@ -26,7 +26,7 @@ import { STYLE_RECIPES } from "./styles-data.mjs";
 import { generateTitles } from "./titles.mjs";
 import { writeSourcedScript } from "./search-facts.mjs";
 import { findMoments, cutClips } from "./podcast-clipping.mjs";
-import { run } from "./ffmpeg.mjs";
+import { run, runLog } from "./ffmpeg.mjs";
 
 async function download(url, file) {
   const res = await fetch(url, { signal: AbortSignal.timeout(120_000) });
@@ -139,6 +139,7 @@ export async function makeVideo(job, log = console.log, onProgress = null) {
         voice: job.voice, language: job.language, options });
       cost += v.cost;
       usage.voice_chars = v.chars; usage.voice_calls = v.calls; usage.voice_provider = v.provider;
+      await fitVoiceDuration(p("voice.mp3"), Number(job.duration_sec) || 30, log);
       ({ scenes, t } = await timeScenes(script, spoken, p("voice.mp3")));
     }
 
@@ -196,7 +197,10 @@ export async function makeVideo(job, log = console.log, onProgress = null) {
         : makeVoice({ text: spoken.join("\n\n"), file: p("voice.mp3"), voice: job.voice, language: job.language, options });
       const timingP = voiceP.then(async (v) => {
         // sound-only stories keep the even split made above
-        if (!noVoice) ({ scenes, t } = await timeScenes(script, spoken, p("voice.mp3")));
+        if (!noVoice) {
+          await fitVoiceDuration(p("voice.mp3"), Number(job.duration_sec) || 30, log);
+          ({ scenes, t } = await timeScenes(script, spoken, p("voice.mp3")));
+        }
         return v;
       });
       timingP.catch(() => {});
@@ -298,13 +302,86 @@ export async function makeVideo(job, log = console.log, onProgress = null) {
   }
 }
 
-async function timeScenes(script, spoken, voiceFile) {
+// How long a line takes to say, roughly: letters that are actually sounded
+// (combining marks in Devanagari/Urdu are not extra syllables - counting raw
+// string length made Hindi/Urdu scene timing drift), plus pause weight for
+// punctuation, plus a fixed beat between scenes.
+export function speechWeight(text) {
+  const s = String(text ?? "");
+  const sounded = (s.match(/\p{L}|\p{N}/gu) ?? []).length;
+  const pauses = (s.match(/[,;:]/g) ?? []).length * 3 + (s.match(/[.!?।۔]/g) ?? []).length * 6;
+  const digits = (s.match(/\d/g) ?? []).length * 4; // a digit is spoken as a whole word
+  return sounded + pauses + digits + 10;
+}
+
+// A "30 second" video must come out about 30 seconds. The narrator's pace
+// varies, so a script that is a little long/short used to make 35s/25s
+// videos. When the voice track is within 15% of the asked length, gently
+// time-stretch it to fit (inaudible at this range); further off than that
+// is a script problem and is left alone rather than chipmunking the voice.
+export async function fitVoiceDuration(file, targetSec, log = () => {}) {
+  try {
+    const actual = await durationOf(file);
+    const wanted = Math.max(3, targetSec - TAIL);
+    const ratio = actual / wanted; // atempo > 1 = faster = shorter
+    if (Math.abs(ratio - 1) < 0.04 || ratio < 0.86 || ratio > 1.16) return actual;
+    const tmp = `${file}.fit.mp3`;
+    await run("ffmpeg", ["-y", "-i", file, "-filter:a", `atempo=${ratio.toFixed(4)}`,
+      "-c:a", "libmp3lame", "-b:a", "160k", tmp]);
+    const { rename } = await import("node:fs/promises");
+    await rename(tmp, file);
+    const fitted = await durationOf(file);
+    log(`voice fitted to asked length: ${actual.toFixed(1)}s -> ${fitted.toFixed(1)}s (asked ${targetSec}s)`);
+    return fitted;
+  } catch (e) {
+    log(`voice length fit skipped (${String(e.message).slice(0, 80)})`);
+    return null;
+  }
+}
+
+// Real pause points in the voice track. Scenes are voiced as separate
+// paragraphs, so the narrator pauses between them; snapping each scene
+// boundary to the nearest real pause is what keeps picture + captions in
+// sync with the voice instead of drifting by text-length guesses.
+async function silencePoints(file) {
+  try {
+    const out = await runLog("ffmpeg", ["-loglevel", "info", "-i", file,
+      "-af", "silencedetect=noise=-38dB:d=0.16", "-f", "null", "-"], 120000);
+    const points = [];
+    let start = null;
+    for (const line of String(out).split("\n")) {
+      const s = /silence_start:\s*([\d.]+)/.exec(line);
+      const e = /silence_end:\s*([\d.]+)/.exec(line);
+      if (s) start = Number(s[1]);
+      if (e && start !== null) { points.push((start + Number(e[1])) / 2); start = null; }
+    }
+    return points;
+  } catch { return []; }
+}
+
+export async function timeScenes(script, spoken, voiceFile) {
   const speechTotal = await durationOf(voiceFile);
-  const weights = spoken.map((x) => x.length + 8);
-  const sum = weights.reduce((a, b) => a + b, 0);
+  const weights = spoken.map(speechWeight);
+  const sum = weights.reduce((a, b) => a + b, 0) || 1;
+  // Predicted boundaries from text weight, then snapped to real pauses.
+  const bounds = [0];
+  let acc = 0;
+  for (let i = 0; i < spoken.length - 1; i++) {
+    acc += (weights[i] / sum) * speechTotal;
+    bounds.push(acc);
+  }
+  bounds.push(speechTotal);
+  const pauses = await silencePoints(voiceFile);
+  for (let i = 1; i < bounds.length - 1; i++) {
+    const predicted = bounds[i];
+    const window = Math.max(0.7, Math.min(1.6, (bounds[i + 1] - bounds[i - 1]) * 0.3));
+    const near = pauses.filter((x) => Math.abs(x - predicted) <= window)
+      .sort((a, b) => Math.abs(a - predicted) - Math.abs(b - predicted))[0];
+    if (near !== undefined && near > bounds[i - 1] + 0.8 && near < bounds[i + 1] - 0.8) bounds[i] = near;
+  }
   let t = 0;
   const scenes = script.scenes.map((s, i) => {
-    const speech = (weights[i] / sum) * speechTotal;
+    const speech = Math.max(0.5, bounds[i + 1] - bounds[i]);
     const last = i === script.scenes.length - 1;
     const scene = { ...s, start: t, speech, seconds: speech + (last ? TAIL : 0) };
     t += speech;
