@@ -507,7 +507,7 @@ export const maxVideoKbps = (seconds) => {
   return Math.max(900, Math.min(10000, Math.floor((budgetMb * 8 * 1000) / Math.max(1, seconds) - 160)));
 };
 
-export async function finalVideo({ clips, starts, voice, whoosh, captions, music, seconds, seed = 0, look = "auto", style = "", progress = true, file, shape, options = {}, clipAudio = [] }) {
+export async function finalVideo({ clips, starts, voice, whoosh, captions, music, seconds, seed = 0, look = "auto", style = "", progress = true, file, shape, options = {}, clipAudio = [], musicVolume }) {
   const sh = shape ?? shapeFor();
   const n = clips.length;
   const D = config.transition;
@@ -578,7 +578,7 @@ export async function finalVideo({ clips, starts, voice, whoosh, captions, music
   }
   if (mIn > 0) {
     const fade = Math.max(0, seconds - 2).toFixed(2);
-    mix.push(`[${mIn}:a]aresample=44100,volume=${config.musicVolume},atrim=0:${T},afade=t=in:d=1,afade=t=out:st=${fade}:d=2[bg]`);
+    mix.push(`[${mIn}:a]aresample=44100,volume=${musicVolume ?? config.musicVolume},atrim=0:${T},afade=t=in:d=1,afade=t=out:st=${fade}:d=2[bg]`);
     parts.push("[bg]");
   }
   if (!parts.length) {

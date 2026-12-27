@@ -19,6 +19,7 @@ function limiter(n) {
 }
 import { finalVideo, makeWhoosh, normalizeClip, pickMusic, sceneClip, transitionFor, writeCaptions } from "./render.mjs";
 import { makeGeneratedMusic } from "./music.mjs";
+import { downloadSong } from "./song.mjs";
 import { shapeFor } from "./ratio.mjs";
 import { STYLE_LOOKS, styleMode, voiceNone, writeScript } from "./script.mjs";
 import { assertSafePrompt, makeClip } from "./video-clips.mjs";
@@ -63,7 +64,8 @@ export async function makeVideo(job, log = console.log, onProgress = null) {
   const recipe = STYLE_RECIPES[job.template] ?? null;
   const animate = options.animate === true && styleMode(job) !== "ai_video";
   const aiVideo = styleMode(job) === "ai_video" || recipe?.mode === "ai_video";
-  const noVoice = voiceNone(job) || recipe?.voice === "none";
+  const songOnly = Boolean(options.songUrl) && options.songVoice === "song-only";
+  const noVoice = voiceNone(job) || recipe?.voice === "none" || songOnly;
   let sources = [];
   try {
     assertSafePrompt(job.prompt);
@@ -264,7 +266,7 @@ export async function makeVideo(job, log = console.log, onProgress = null) {
     progress("render", 78, "Pictures and voice ready — putting it together");
     log("adding captions, music and finishing");
     // Sound-only styles get no word captions unless the user turned them on.
-    const captionOptions = noVoice && options.captions !== true ? { ...options, captions: false } : options;
+    const captionOptions = songOnly || (noVoice && options.captions !== true) ? { ...options, captions: false } : options;
     await writeCaptions({ scenes, language: job.language, watermark: job.watermark, captionStyle: job.caption_style,
       options: captionOptions, title: script.title, file: p("captions.ass"), shape });
     const out = p("final.mp4");
@@ -273,14 +275,24 @@ export async function makeVideo(job, log = console.log, onProgress = null) {
     // with an empty library (the shipped state) an original ambient bed
     // is generated in code instead, so the music toggle is never a no-op.
     // Any failure = voice only, never a failed render.
-    const music = options.music === false ? null
+    // The user's own uploaded song (Music Fan Page) wins over the music
+    // library and the generated bed. Unlike background music, a failed
+    // song download FAILS the video (credits come back) instead of
+    // silently shipping the wrong soundtrack.
+    const userSong = options.songUrl
+      ? await downloadSong(options.songUrl, p("song.audio"), options.songStartSec)
+      : null;
+    const music = userSong ?? (options.music === false ? null
       : pickMusic(job.style, seed)
         ?? await makeGeneratedMusic({ style: job.style, template: job.template, seed, file: p("music.wav") })
-          .catch((e) => { log(`generated music skipped: ${String(e.message).slice(0, 80)}`); return null; });
+          .catch((e) => { log(`generated music skipped: ${String(e.message).slice(0, 80)}`); return null; }));
     await finalVideo({
       clips: scenes.map((_, i) => p(`clip${i}.mp4`)), starts: scenes.map((s) => s.start),
-      voice: noVoice ? null : p("voice.mp3"), whoosh: p("whoosh.wav"), captions: p("captions.ass"),
+      voice: noVoice ? null : p("voice.mp3"), whoosh: songOnly ? null : p("whoosh.wav"), captions: p("captions.ass"),
       music, seconds: t, seed,
+      // Song-only: the song IS the audio (near full level). With a
+      // narrator it sits higher than the generated bed but under voice.
+      musicVolume: userSong ? (songOnly ? 0.9 : 0.18) : undefined,
       look: options.look ?? "auto", style: job.style, progress: options.progress !== false,
       file: out, shape, options, clipAudio,
     });
