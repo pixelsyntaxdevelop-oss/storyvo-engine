@@ -98,6 +98,9 @@ export const config = {
   transition: num(process.env.TRANSITION_SECONDS, 0.4), // crossfade between scenes
   whooshVolume: num(process.env.WHOOSH_VOLUME, 0.35),
   musicVolume: num(process.env.MUSIC_VOLUME, 0.12),
+  // Generated ambient music bed (worker/src/music.mjs) when worker/music/
+  // has no real track. GENERATED_MUSIC=0 turns it off (voice only).
+  generatedMusic: process.env.GENERATED_MUSIC !== "0",
   pollSeconds: num(process.env.POLL_SECONDS, 2), // warm worker idle poll; /wake interrupts it instantly
   finalPreset: process.env.FINAL_PRESET || "ultrafast", // measured locally: final encode ~15s vs ~29s (veryfast) on a weak CPU; file ~2.9x bigger at same crf, visual quality similar. Set FINAL_PRESET=veryfast to revert.
   // Showcase previews (make-showcase.mjs refuses to run without a budget)
